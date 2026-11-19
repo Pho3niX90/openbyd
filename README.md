@@ -52,10 +52,10 @@ let plaintext = openbyd_crypto::decode_envelope(&envelope)?;
 You need a Rust toolchain and Python 3.11 or newer.
 
 ```sh
-python -m venv .venv
-.venv/bin/pip install maturin pytest
-.venv/bin/maturin develop --release
+python scripts/setup_worktree.py
 ```
+
+It makes `.venv` with the build and test tools, pyBYD at the pinned commit, and the built extension.
 
 ## Tests
 
@@ -72,6 +72,10 @@ pytest
 ```
 
 To follow upstream, change `parity/UPSTREAM_COMMIT`, reinstall pyBYD, and run `python parity/gen_bangcle_vectors.py`. Any test that then fails marks behaviour that changed upstream.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. The rules for working on the code, for people and for coding agents, are in [AGENTS.md](AGENTS.md), and the rest is indexed in [docs](docs/README.md).
 
 ## Credits
 

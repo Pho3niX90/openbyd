@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Behaviour that pyBYD has too
+    url: https://github.com/jkaberg/pyBYD/issues
+    about: A new endpoint, a new field or a fix that also applies to pyBYD starts upstream.
+  - name: Security vulnerability
+    url: https://github.com/Pho3niX90/openbyd/security/advisories/new
+    about: Report it privately, not in a public issue.

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Debug parity"
+  short_description: "Find why openbyd and pyBYD disagree"
+  default_prompt: "Use $debug-parity to find why this parity test fails and fix the Rust side."

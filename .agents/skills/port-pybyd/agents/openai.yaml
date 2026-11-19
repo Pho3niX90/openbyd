@@ -1,0 +1,4 @@
+interface:
+  display_name: "Port from pyBYD"
+  short_description: "Port a pyBYD function, model or flow with parity tests"
+  default_prompt: "Use $port-pybyd to port this pyBYD code to openbyd and prove it matches pyBYD."

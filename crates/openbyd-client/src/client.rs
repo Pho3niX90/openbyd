@@ -802,6 +802,19 @@ fn session_ttl(config: &BydConfig) -> f64 {
     }
 }
 
+/// The debug line pyBYD's `parse_login_response` writes for a rejected
+/// login: the code and message are the only clue when the app accepts the
+/// same credentials. It never includes the password.
+fn log_login_rejection(response: &Value) {
+    if let Some(reply) = response.as_object() {
+        let code = reply.get("code").map(py_str).unwrap_or_default();
+        if code != "0" {
+            let message = reply.get("message").map(py_str).unwrap_or_default();
+            log::debug!("Login rejected: code={code} message={message}");
+        }
+    }
+}
+
 impl<E: ClientEnv> BydClient<E> {
     /// A client for `config` in `env`, started (pyBYD's `BydClient(config,
     /// ...)` followed by `async_start()`).
@@ -900,6 +913,7 @@ impl<E: ClientEnv> BydClient<E> {
             let random = env.random_bytes();
             let outer = build_login_request(config, now_ms, &random, env.now_ms());
             let response = env.post_secure(LOGIN_ENDPOINT, &outer).await?;
+            log_login_rejection(&response);
             match parse_login_response(&response, &config.password) {
                 Ok(token) => break token,
                 Err(error) if error.is_a(ErrorKind::BydServerTimeError) && attempt == 0 => {

@@ -1,4 +1,4 @@
-{"group": "signing", "upstream_commit": "ae5f75e67ae4b96836b6ee3ffed46b30494fd38a", "cases": [
+{"group": "signing", "upstream_commit": "4cf36e31078550d42ae4fe24c2997e34211de766", "cases": [
 {"call":"signing.build_sign_string","args":{"fields":{},"password":"P"},"ok":"&password=P"},
 {"call":"signing.build_sign_string","args":{"fields":{"b":"2","a":"1","B":"3","\u00e9":"4","_":"5"},"password":""},"ok":"B=3&_=5&a=1&b=2&\u00e9=4&password="},
 {"call":"signing.build_sign_string","args":{"fields":{"x":null,"y":true,"z":1,"w":1.0,"v":1e+16,"u":""},"password":"pa$$&="},"ok":"u=&v=1e+16&w=1.0&x=null&y=True&z=1&password=pa$$&="},

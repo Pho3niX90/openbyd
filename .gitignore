@@ -25,3 +25,10 @@ lcov.info
 /bindings/dotnet/OpenByd/runtimes/
 /bindings/smoke/dotnet/bin/
 /bindings/smoke/dotnet/obj/
+# The examples' build output
+/examples/node/node_modules/
+/examples/node/build/
+/examples/node/package-lock.json
+/examples/jvm/target/
+/examples/dotnet/bin/
+/examples/dotnet/obj/

@@ -1,0 +1,16 @@
+{
+  "name": "openbyd-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "tsc -p tsconfig.json && node build/quickstart.js"
+  },
+  "dependencies": {
+    "openbyd": "file:../../bindings/node"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.9.0"
+  }
+}

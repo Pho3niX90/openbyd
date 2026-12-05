@@ -32,6 +32,7 @@ Normally the repository is pyBYD's own and the commit is on its main branch. Whe
 | `crates/openbyd-node`, `crates/openbyd-capi` | `openbyd-host` as a Node add-on, and as a C library (`include/openbyd.h`) for the JVM and .NET. |
 | `bindings/` | The TypeScript, Java and Kotlin, and C# packages (`node/`, `jvm/`, `dotnet/`), and what generates their typed layers: `spec.py`, `generate.py`, `gen/`. See [`bindings/README.md`](bindings/README.md). |
 | `python/tests` | Python tests, including the live comparison with pyBYD. |
+| `examples/` | A small program in each language, runnable against the fake server. The Rust one is `crates/openbyd-client/examples/quickstart.rs`. |
 | `parity/` | The parity framework, the oracles and the vector generator. `api_support.py` runs pyBYD's flows against a script. |
 | `crates/*/tests/vectors` | Recorded pyBYD answers: `openbyd-protocol`'s for pure calls, `openbyd-client`'s for flows. |
 

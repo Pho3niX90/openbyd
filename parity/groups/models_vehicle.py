@@ -55,6 +55,9 @@ RANGE_TREES = [
     [{"childList": [{"childList": [{"childList": [{"code": "43"}]}]}]}],
     [{"code": "1001"}, {"code": "10020004"}, {"code": "2101"}],
     [{"code": " 21 "}, {"code": "ü"}],
+    # Codes whose JSON text is escaped sort differently by text than by code
+    # point; pyBYD returns a frozenset, openbyd a BTreeSet.
+    [{"code": "x"}, {"code": "\u6bd4\u4e9a\u8fea"}, {"code": "\t7"}, {"code": "1"}, {"code": "\u001c"}],
     [None],
     ["x"],
     [{"children": "x"}],

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Run on a newer .NET when 8 is not installed. -->
+    <RollForward>Major</RollForward>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      The package in this repository, which also copies the C library from target/debug
+      (cargo build -p openbyd-capi, with the feature testing) next to the program.
+      Outside the repository, use the released package instead:
+        <PackageReference Include="OpenByd" Version="0.1.3" />
+    -->
+    <ProjectReference Include="../../bindings/dotnet/OpenByd/OpenByd.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -97,6 +97,10 @@ foreach (var vehicle in await client.GetVehiclesAsync())
 }
 ```
 
+## Examples
+
+[`examples/`](examples/README.md) has the same small program in Python, TypeScript, Java, Kotlin, C# and Rust: it logs in, lists the cars and reads each one's battery, range and position. Run it with your BYD account, or without one against openbyd's fake BYD server.
+
 ## Speed up pyBYD today
 
 pyBYD encrypts every request and decrypts every reply with a table-driven cipher written in Python. Up to pyBYD 0.0.85 a 2 KB request and reply cost it about 130 ms of CPU, during which the event loop is blocked. Later versions fold the cipher's tables when they load, which brings that down to a millisecond or two. openbyd does the same work in under half a millisecond and releases the GIL while it runs.

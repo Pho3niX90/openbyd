@@ -76,7 +76,13 @@ def jsonable(value: Any) -> Any:
         return [jsonable(item) for item in value]
     if isinstance(value, (set, frozenset)):
         # A set has no order of its own (and str hashing changes per run).
-        return sorted((jsonable(item) for item in value), key=lambda item: json.dumps(item, sort_keys=True))
+        # Strings sort by code point, as openbyd's BTreeSet does. Sorting by
+        # their JSON text would put escaped characters ("\u001c", "\t",
+        # non-ASCII) after plain ones and disagree on such sets.
+        items = [jsonable(item) for item in value]
+        if all(isinstance(item, str) for item in items):
+            return sorted(items)
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True))
     if isinstance(value, BaseModel):
         return jsonable(value.model_dump(mode="json"))
     return jsonable(pydantic_core.to_jsonable_python(value))

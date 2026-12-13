@@ -50,7 +50,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
@@ -110,7 +110,7 @@ jobs:
         if: steps.head.outputs.changed == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.head.outputs.changed == 'true'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         if: steps.head.outputs.changed == 'true'
         with:
           python-version: "3.12"
@@ -164,8 +164,8 @@ jobs:
           fi
 
           # What changed in the recorded vectors.
-          git add -A -- parity/UPSTREAM_COMMIT parity/UPSTREAM_REPO 'crates/*/tests/vectors'
-          git diff --cached --numstat -- 'crates/*/tests/vectors' > "$out/numstat.txt"
+          git add -A -- parity/UPSTREAM_COMMIT parity/UPSTREAM_REPO 'crates/*/tests/vectors/*'
+          git diff --cached --numstat -- 'crates/*/tests/vectors/*' > "$out/numstat.txt"
 
           # Strict surface audit: the symbols with no parity call.
           set +e
@@ -200,7 +200,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- parity/UPSTREAM_COMMIT parity/UPSTREAM_REPO 'crates/*/tests/vectors'
+          git add -A -- parity/UPSTREAM_COMMIT parity/UPSTREAM_REPO 'crates/*/tests/vectors/*'
           git commit -m "Follow pyBYD to $SHORT" -m "Move the pinned pyBYD commit and re-record the vectors. Nothing is ported yet; see the pull request for the report."
           git push --force origin "HEAD:refs/heads/$BRANCH"
 

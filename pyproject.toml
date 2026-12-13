@@ -42,6 +42,7 @@ include = [{ path = "LICENSE", format = "sdist" }]
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
 pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
 
 # Coverage of the pure-Python files. The tests import the installed wheel, so
 # the paths below map site-packages back to the source tree.

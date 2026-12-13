@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Context;
 use crate::api::common::{
-    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_vehicle_json,
+    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, USER_TYPE_OWNER, build_inner_base, post_vehicle_json,
 };
 use crate::env::Env;
 use crate::scripted::Scenario;
@@ -59,7 +59,16 @@ pub async fn fetch_gps_endpoint<E: Env>(
             ),
         ],
     };
-    let decoded = post_vehicle_json(cx, endpoint, &inner, vin, None, codes).await?;
+    let decoded = post_vehicle_json(
+        cx,
+        endpoint,
+        &inner,
+        vin,
+        None,
+        codes,
+        Some(USER_TYPE_OWNER),
+    )
+    .await?;
     let request_serial = request_serial.map(str::to_owned);
     if !decoded.is_object() {
         return Ok((json!({}), request_serial));

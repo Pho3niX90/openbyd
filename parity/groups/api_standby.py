@@ -326,6 +326,26 @@ def recorded():
         yield "api.standby.save_standby_plan", scenario(replies=[ok({})], vin=VIN, plan=SAVE_PLANS[2], schedule=schedule, now_ms=1795039920000)
     for reply in COMMON_REPLIES:
         yield "api.standby.save_standby_plan", scenario(replies=[reply], vin=VIN, plan=ms.PLAN, schedule=SCHEDULES[1], guest_vins=GUEST)
+    # #119: save routes through post_vehicle_json with owner_user_type=None so
+    # guests send userType="1" and learn/settle the role on 1001/8003.
+    for guest_vins, replies in [
+        (OWNER, [error_reply("1001"), ok({"message": "saved"})]),
+        (OWNER, [error_reply("1001"), error_reply("8003")]),
+        (OWNER, [error_reply("1001"), error_reply("6111", "Hora no válida")]),
+        (GUEST, [error_reply("8003"), ok({"message": "saved"})]),
+        (GUEST, [error_reply("8003"), error_reply("1001")]),
+    ]:
+        yield "api.standby.save_standby_plan", scenario(
+            replies=replies, vin=VIN, plan=ms.PLAN, schedule=SCHEDULES[1], guest_vins=guest_vins,
+        )
+    yield "api.standby.save_standby_plan", scenario(
+        replies=[error_reply("1001")], vin=VIN, plan=ms.PLAN, schedule=SCHEDULES[1],
+        guest_vins=OWNER, user_type_settled=[[VIN, sb.SAVE_ENDPOINT]],
+    )
+    yield "api.standby.save_standby_plan", scenario(
+        replies=[error_reply("1001"), ok({"message": "saved"})], vin=VIN, plan=ms.PLAN, schedule=SCHEDULES[1],
+        guest_vins=OWNER, server_time_offset_ms=90_000,
+    )
     yield "api.standby.save_standby_plan", scenario(replies=[], vin=VIN, plan=ms.PLAN, schedule={"repeat": "off"})
     # #91: a once run under 20 minutes ahead or over 30 days out is refused (6111).
     for code in ["6111", 6111, " 6111", "6112"]:

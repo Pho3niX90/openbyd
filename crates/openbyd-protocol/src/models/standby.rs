@@ -992,20 +992,29 @@ fn commands_from_control_params(values: &Value) -> Result<Cow<'_, Value>, Valida
 /// are skipped; the result is sorted without duplicates. A list is
 /// validated as it is.
 fn parse_days(value: &Value) -> Result<Vec<i64>, ValidationError> {
+    const INT_MAX_STR_DIGITS: usize = 4300;
     let Value::String(text) = value else {
         return coerce::list(value, coerce::int);
     };
     let mut days = BTreeSet::new();
     let mut too_large = false;
     for part in text.split(',') {
-        let part = py_strip(part);
-        if part.is_empty() || !part.chars().all(py_is_digit) {
+        let stripped = py_strip(part);
+        if stripped.is_empty() || !stripped.chars().all(py_is_digit) {
             continue;
+        }
+        // pyBYD filters with `day.strip().isdigit()` (stripping U+001C..U+001F),
+        // then calls `int(day)` on the unstripped `day`. Python's `int()` only
+        // strips Unicode White_Space (`str::trim`), so an ASCII separator around
+        // digits raises `ValueError` (`ValidationError`). `int()` also refuses
+        // strings longer than `sys.get_int_max_str_digits()` (4,300 digits).
+        if part.trim() != stripped || stripped.chars().count() > INT_MAX_STR_DIGITS {
+            return Err(value_error());
         }
         // `isdigit()` also accepts superscripts and the like, which `int()` refuses.
         let mut day: i64 = 0;
         let mut fits = true;
-        for c in part.chars() {
+        for c in stripped.chars() {
             let digit = py_decimal(c).ok_or_else(value_error)?;
             match day
                 .checked_mul(10)
@@ -1777,6 +1786,19 @@ mod tests {
             parse_days(&json!("99999999999999999999,\u{b2}"))
                 .unwrap_err()
                 .exception,
+            "ValidationError"
+        );
+        // Nightly parity #23: U+001C..U+001F satisfy str.isspace() so strip()
+        // drops them before isdigit(), but Python's int(day) still rejects them.
+        assert_eq!(
+            parse_days(&json!("\u{3000}906703913716\u{1c}"))
+                .unwrap_err()
+                .exception,
+            "ValidationError"
+        );
+        assert_eq!(parse_days(&json!("\u{1c}x,\u{1f},1")).unwrap(), [1]);
+        assert_eq!(
+            parse_days(&json!("9".repeat(4301))).unwrap_err().exception,
             "ValidationError"
         );
         let at = aware("2026-11-18T23:12:00+01:00");

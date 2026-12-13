@@ -36,7 +36,8 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Context;
 use crate::api::common::{
-    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_token_json, post_vehicle_json,
+    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, USER_TYPE_OWNER, build_inner_base, post_token_json,
+    post_vehicle_json,
 };
 use crate::env::Env;
 use crate::scripted::{Scenario, ScriptedEnv};
@@ -316,7 +317,16 @@ pub async fn fetch_control_endpoint<E: Env>(
             not_supported_codes: None,
             extra_code_map: &REMOTE_CONTROL_EXTRA_CODES,
         };
-        post_vehicle_json(cx, endpoint, &inner, vin, None, codes).await?
+        post_vehicle_json(
+            cx,
+            endpoint,
+            &inner,
+            vin,
+            None,
+            codes,
+            Some(USER_TYPE_OWNER),
+        )
+        .await?
     } else {
         let codes = ErrorCodes {
             not_supported_codes: Some(&ENDPOINT_NOT_SUPPORTED_CODES),

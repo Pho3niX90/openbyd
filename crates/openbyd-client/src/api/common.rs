@@ -86,13 +86,15 @@ fn retryable(error: &Error) -> bool {
 }
 
 /// Posts a request that reaches the car, declaring the session's role for
-/// `vin` (`"0"` for an owner, `"1"` for a guest), as pyBYD's
-/// `post_vehicle_json`.
+/// `vin` (`owner_user_type` for an owner — `"0"` like the official app, or
+/// `None` where only the guest side is verified — and `"1"` for a guest), as
+/// pyBYD's `post_vehicle_json`.
 ///
 /// When the cloud answers with the code that means "wrong `userType`"
 /// (1001 to an undeclared guest, 8003 to an owner claiming to be a guest),
 /// the request is sent once more the other way, with a fresh `random` and
-/// `timeStamp`, unless the (VIN, endpoint) pair is settled:
+/// `timeStamp` (signed on the server's clock, like the first attempt),
+/// unless the (VIN, endpoint) pair is settled:
 ///
 /// - the retry succeeds: the session's guest flag for `vin` is flipped and
 ///   its answer returned;
@@ -109,13 +111,14 @@ pub async fn post_vehicle_json<E: Env>(
     vin: &str,
     now_ms: Option<i64>,
     codes: ErrorCodes<'_>,
+    owner_user_type: Option<&str>,
 ) -> Result<Value, Error> {
     let guest = cx.session.is_guest(vin);
-    let declared = Some(if guest {
-        USER_TYPE_GUEST
+    let declared = if guest {
+        Some(USER_TYPE_GUEST)
     } else {
-        USER_TYPE_OWNER
-    });
+        owner_user_type
+    };
     let first = match post_token_json(cx, endpoint, inner, now_ms, Some(vin), codes, declared).await
     {
         Ok(decoded) => return Ok(decoded),
@@ -130,16 +133,17 @@ pub async fn post_vehicle_json<E: Env>(
     if first.code() != wrong_user_type || cx.session.is_user_type_settled(vin, endpoint) {
         return Err(first);
     }
-    // A request's random and timeStamp are single-use.
-    let retry_ms = cx.env.now_ms();
+    // A request's random and timeStamp are single-use, and like the first
+    // attempt the retry is signed on the server's clock (#119).
+    let retry_ms = cx.env.now_ms() + cx.env.server_time_offset_ms();
     let mut retry_inner = inner.clone();
     retry_inner.insert("random".into(), json!(random_hex(&cx.env.random_bytes())));
     retry_inner.insert("timeStamp".into(), json!(retry_ms.to_string()));
-    let other = Some(if guest {
-        USER_TYPE_OWNER
+    let other = if guest {
+        owner_user_type
     } else {
-        USER_TYPE_GUEST
-    });
+        Some(USER_TYPE_GUEST)
+    };
     match post_token_json(
         cx,
         endpoint,
@@ -231,8 +235,22 @@ fn token_call(scenario: &Scenario, vehicle: bool) -> Outcome {
     let cx = scenario.context();
     if vehicle {
         let vin = args.str("vin")?;
+        let owner_user_type = match args
+            .0
+            .as_object()
+            .and_then(|map| map.get("owner_user_type"))
+        {
+            None => Some(USER_TYPE_OWNER),
+            Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(text.as_str()),
+            Some(_) => {
+                return Err(ParityError::bad_arguments(
+                    "owner_user_type must be a string or null",
+                ));
+            }
+        };
         scenario.run(
-            post_vehicle_json(cx, endpoint, inner, vin, now_ms, codes),
+            post_vehicle_json(cx, endpoint, inner, vin, now_ms, codes, owner_user_type),
             |value| value,
         )
     } else {
@@ -277,8 +295,15 @@ mod tests {
                     let env = ScriptedEnv::new(0, vin, vec![refused(), ok()]);
                     let cx = Context::new(&env, config, session);
                     let inner = Map::new();
-                    let flow =
-                        post_vehicle_json(cx, "/e", &inner, vin, None, ErrorCodes::default());
+                    let flow = post_vehicle_json(
+                        cx,
+                        "/e",
+                        &inner,
+                        vin,
+                        None,
+                        ErrorCodes::default(),
+                        Some(USER_TYPE_OWNER),
+                    );
                     assert_send(&flow);
                     assert_eq!(block_on(flow).unwrap().unwrap(), json!({}));
                 });
@@ -302,6 +327,7 @@ mod tests {
                 "TESTVIN0000000001",
                 None,
                 ErrorCodes::default(),
+                Some(USER_TYPE_OWNER),
             ))
             .unwrap()
             .unwrap(),
@@ -310,6 +336,44 @@ mod tests {
         let steps = env.steps();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0]["outer"]["userType"], "0");
+    }
+
+    #[test]
+    fn owner_user_type_none_omits_user_type_and_retry_uses_server_clock() {
+        let config = BydConfig::new("user@example.com", "p");
+        let session = Session::new("1", "s", "e", 0.0, 1.0);
+        let env = ScriptedEnv::new(
+            1_000,
+            "clock",
+            vec![
+                Reply::Outer(json!({"code": "1001", "message": "Service error"})),
+                Reply::Outer(json!({"code": "0"})),
+            ],
+        );
+        env.set_server_time_offset_ms(90_000);
+        let cx = Context::new(&env, &config, &session);
+        let inner = Map::new();
+        assert_eq!(
+            block_on(post_vehicle_json(
+                cx,
+                "/control/standby-vehicles/save",
+                &inner,
+                "TESTVIN0000000001",
+                None,
+                ErrorCodes::default(),
+                None,
+            ))
+            .unwrap()
+            .unwrap(),
+            json!({})
+        );
+        let steps = env.steps();
+        assert_eq!(steps.len(), 2);
+        assert!(steps[0]["outer"].get("userType").is_none());
+        assert_eq!(steps[0]["outer"]["reqTimestamp"], "91000");
+        assert_eq!(steps[1]["outer"]["userType"], "1");
+        assert_eq!(steps[1]["outer"]["reqTimestamp"], "91000");
+        assert!(session.is_guest("TESTVIN0000000001"));
     }
 
     #[test]
@@ -343,6 +407,10 @@ mod tests {
         }
         assert_eq!(
             kind("api.common.post_vehicle_json", "vin", json!(null)).unwrap(),
+            "BadArguments"
+        );
+        assert_eq!(
+            kind("api.common.post_vehicle_json", "owner_user_type", json!(1)).unwrap(),
             "BadArguments"
         );
         assert_eq!(

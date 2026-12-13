@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use openbyd_client::Env;
 use openbyd_client::api::Context;
 use openbyd_client::api::common::{
-    ErrorCodes, build_inner_base, post_token_json, post_vehicle_json,
+    ErrorCodes, USER_TYPE_OWNER, build_inner_base, post_token_json, post_vehicle_json,
 };
 use openbyd_client::api::gps::fetch_gps_endpoint;
 use openbyd_client::http::{HttpEnv, HttpOptions, HttpPool};
@@ -115,7 +115,15 @@ async fn login_then_token_and_vehicle_requests() {
         .reply("/vehicle/x", Reply::Data(json!({"ok": true})));
     let cx = Context::new(&s.env, &s.config, &s.session);
     let inner = inner(&s.env, &s.config);
-    let reply = post_vehicle_json(cx, "/vehicle/x", &inner, VIN, None, ErrorCodes::default());
+    let reply = post_vehicle_json(
+        cx,
+        "/vehicle/x",
+        &inner,
+        VIN,
+        None,
+        ErrorCodes::default(),
+        Some(USER_TYPE_OWNER),
+    );
     assert_eq!(reply.await.unwrap(), json!({"ok": true}));
     let recorded = s.server.requests_to("/vehicle/x").pop().unwrap();
     assert_eq!(recorded.username.as_deref(), Some(USER));
@@ -511,7 +519,15 @@ async fn the_user_type_rule_is_enforced() {
     // retried as a guest, and the session learns.
     let cx = Context::new(&s.env, &s.config, &s.session);
     let inner = inner(&s.env, &s.config);
-    let reply = post_vehicle_json(cx, "/control/x", &inner, VIN, None, ErrorCodes::default());
+    let reply = post_vehicle_json(
+        cx,
+        "/control/x",
+        &inner,
+        VIN,
+        None,
+        ErrorCodes::default(),
+        Some(USER_TYPE_OWNER),
+    );
     assert_eq!(reply.await.unwrap(), json!({"done": true}));
     assert!(s.session.is_guest(VIN));
     let codes_seen: Vec<_> = s

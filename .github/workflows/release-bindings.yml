@@ -120,7 +120,7 @@ jobs:
       RUSTFLAGS: ${{ matrix.rustflags }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -160,7 +160,7 @@ jobs:
             cp "$built/$c" "natives/jvm/${{ matrix.jna }}/"
           fi
           find natives -type f -exec ls -l {} +
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: natives-${{ matrix.name }}
           path: natives
@@ -174,7 +174,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: The version, which a tag must name
         id: version
         run: |
@@ -185,7 +185,7 @@ jobs:
             echo "::error::the tag $GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
             exit 1
           fi
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: natives-*
           merge-multiple: true
@@ -195,7 +195,7 @@ jobs:
           mkdir -p bindings/jvm/natives bindings/dotnet/OpenByd/runtimes
           cp -r natives/jvm/. bindings/jvm/natives/
           cp -r natives/dotnet/runtimes/. bindings/dotnet/OpenByd/runtimes/
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: npm packages
@@ -209,7 +209,7 @@ jobs:
           for directory in npm/*/; do
             (cd "$directory" && npm pack --pack-destination "$GITHUB_WORKSPACE/packages/npm")
           done
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -223,7 +223,7 @@ jobs:
           mkdir -p ../../packages/maven/deps
           cp target/openbyd-*.jar ../../packages/maven/
           cp target/deps/*.jar ../../packages/maven/deps/
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
       - name: NuGet package
@@ -235,7 +235,7 @@ jobs:
           tar -tzf "packages/npm/openbyd-$version.tgz"
           unzip -l "packages/maven/openbyd-$version.jar" | grep -E "openbyd_c|META-INF/MANIFEST"
           unzip -l "packages/nuget/OpenByd.$version.nupkg" | grep -E "runtimes/|lib/|README"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: packages
           path: packages
@@ -254,21 +254,21 @@ jobs:
     env:
       VERSION: ${{ needs.pack.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: bindings/smoke
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: packages
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
       - name: npm
@@ -306,10 +306,10 @@ jobs:
     env:
       VERSION: ${{ needs.pack.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: bindings/smoke
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: packages
@@ -342,11 +342,11 @@ jobs:
     env:
       VERSION: ${{ needs.pack.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: packages
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -374,8 +374,8 @@ jobs:
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.maven)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: natives-*
           merge-multiple: true
@@ -384,7 +384,7 @@ jobs:
         run: |
           mkdir -p bindings/jvm/natives
           cp -r natives/jvm/. bindings/jvm/natives/
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
@@ -412,11 +412,11 @@ jobs:
       contents: read
       id-token: write # the identity nuget.org's trusted publishing policy checks
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: packages
           path: packages
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
       - name: Exchange this run's identity for a short-lived key

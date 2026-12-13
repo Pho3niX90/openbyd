@@ -10,6 +10,8 @@
 //! - `/control/standby-vehicles/send-result` (poll the run)
 //!
 //! `list` answers `1001` unless the inner payload carries `userId`.
+//! `save` from a guest answers `1001` unless the signed outer payload carries
+//! `userType: "1"` (#119).
 //!
 //! These create, change, delete and run climate plans on real cars. Every
 //! request body follows pyBYD's key by key; the trace cases in
@@ -29,7 +31,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Context;
 use crate::api::common::{
-    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_token_json,
+    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_token_json, post_vehicle_json,
 };
 use crate::api::control::{inner_base, model_error, truthy, validate, validate_owned};
 use crate::api::smart_charging::{FetchFn, is_charge_change_ready};
@@ -377,7 +379,12 @@ pub async fn save_standby_plan<E: Env>(
         extra_code_map: &[(&SCHEDULE_REFUSED_CODES, ErrorKind::BydStandbyScheduleError)],
         ..NOT_SUPPORTED
     };
-    post_for_object(cx, SAVE_ENDPOINT, &inner, vin, codes).await
+    // Only the guest side is verified; owners keep sending no userType (#119).
+    let decoded = post_vehicle_json(cx, SAVE_ENDPOINT, &inner, vin, None, codes, None).await?;
+    Ok(match decoded {
+        Value::Object(raw) => raw,
+        _ => Map::new(),
+    })
 }
 
 /// `_post_plan_id`: a request naming one plan by its id.

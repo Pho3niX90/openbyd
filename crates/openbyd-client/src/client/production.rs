@@ -124,9 +124,14 @@ fn duration(seconds: f64) -> Option<Duration> {
 }
 
 /// Hands the runtime's notices to the sink until either goes away.
+///
+/// When the sink's strong owner has been dropped (the client stopped or
+/// replaced this runtime), the runtime is stopped too so an orphan cannot
+/// stay connected (#116).
 async fn forward(
     mut notices: tokio::sync::broadcast::Receiver<MqttNotice>,
     sink: Weak<dyn MqttSink>,
+    runtime: std::sync::Weak<MqttRuntime>,
 ) {
     loop {
         let notice = match notices.recv().await {
@@ -138,6 +143,9 @@ async fn forward(
             Err(RecvError::Closed) => return,
         };
         let Some(sink) = sink.upgrade() else {
+            if let Some(runtime) = runtime.upgrade() {
+                runtime.stop().await;
+            }
             return;
         };
         match notice {
@@ -193,7 +201,12 @@ impl ClientEnv for ProductionEnv {
             .start(bootstrap)
             .await
             .map_err(|error| Error::new(ErrorKind::BydError, error.to_string()))?;
-        let forwarder = tokio::spawn(forward(notices, sink));
+        if sink.upgrade().is_none() {
+            // The client stopped or replaced this generation while start() was awaiting.
+            runtime.stop().await;
+            return Ok(());
+        }
+        let forwarder = tokio::spawn(forward(notices, sink, Arc::downgrade(&runtime)));
         if let Some(old) = self.channel().replace(Channel { runtime, forwarder }) {
             old.forwarder.abort();
             tokio::spawn(async move { old.runtime.stop().await });
@@ -352,7 +365,7 @@ mod tests {
             })
             .unwrap();
         drop(sender);
-        forward(receiver, Arc::downgrade(&sink)).await;
+        forward(receiver, Arc::downgrade(&sink), std::sync::Weak::new()).await;
         assert_eq!(
             recorder.0.lock().unwrap().clone(),
             ["event vehicleInfo", "refused 3", "decrypt"]
@@ -364,6 +377,6 @@ mod tests {
         let weak = Arc::downgrade(&gone);
         drop(gone);
         sender.send(MqttNotice::Connected).unwrap();
-        forward(receiver, weak).await;
+        forward(receiver, weak, std::sync::Weak::new()).await;
     }
 }

@@ -678,6 +678,11 @@ struct State {
     commands_enabled: bool,
     /// pyBYD's `_mqtt_runtime is not None`.
     mqtt_started: bool,
+    /// Generation of the currently tracked MQTT runtime, incremented on every
+    /// start and stop so callbacks from a superseded runtime are ignored (#116).
+    mqtt_generation: u64,
+    /// Keeps the current runtime's [`TrackedSink`] alive until stopped or replaced.
+    tracked_sink: Option<Arc<dyn MqttSink>>,
     waiters: Vec<Waiter>,
     next_waiter: u64,
     reauth_at: f64,
@@ -746,6 +751,12 @@ pub(crate) struct Inner<E: ClientEnv> {
     state: Mutex<State>,
     /// pyBYD's `_cars`: the cars [`BydClient::get_car`] built.
     cars: Mutex<HashMap<String, ClientCar<E>>>,
+    /// Serialises logins so concurrent calls never start overlapping MQTT
+    /// runtimes or kick each other's sessions (pyBYD's `_login_lock`, #116).
+    login_lock: tokio::sync::Mutex<()>,
+    /// Serialises `ensure_session` so concurrent expired reads log in once
+    /// (pyBYD's `_session_lock`, #116).
+    session_lock: tokio::sync::Mutex<()>,
 }
 
 /// The async client for the BYD API: pyBYD's `BydClient`. See the
@@ -827,6 +838,8 @@ impl<E: ClientEnv> BydClient<E> {
             me: me.clone(),
             state: Mutex::new(State::default()),
             cars: Mutex::new(HashMap::new()),
+            login_lock: tokio::sync::Mutex::new(()),
+            session_lock: tokio::sync::Mutex::new(()),
         });
         Self { inner }
     }
@@ -902,6 +915,11 @@ impl<E: ClientEnv> BydClient<E> {
     }
 
     async fn login_session(&self) -> Result<Arc<Session>, Error> {
+        let _guard = self.inner.login_lock.lock().await;
+        self.login_session_locked().await
+    }
+
+    async fn login_session_locked(&self) -> Result<Arc<Session>, Error> {
         self.require_transport()?;
         let env = &self.inner.env;
         let config = &self.inner.config;
@@ -1114,13 +1132,21 @@ impl<E: ClientEnv> BydClient<E> {
         session
     }
 
+    /// The active session when present and not expired.
+    fn valid_session(&self) -> Option<Arc<Session>> {
+        let current = self.state().session.clone()?;
+        (!current.is_expired(self.inner.env.monotonic())).then_some(current)
+    }
+
     /// The current session, logging in (as the [`ReloginPolicy`] says) when
     /// there is none or it has expired (pyBYD's `ensure_session`).
     pub async fn ensure_session(&self) -> Result<Arc<Session>, Error> {
-        let current = self.state().session.clone();
-        if let Some(session) = current
-            && !session.is_expired(self.inner.env.monotonic())
-        {
+        if let Some(session) = self.valid_session() {
+            return Ok(session);
+        }
+        let _guard = self.inner.session_lock.lock().await;
+        // Another caller may have logged in while we waited (#116).
+        if let Some(session) = self.valid_session() {
             return Ok(session);
         }
         self.relogin().await
@@ -1779,15 +1805,15 @@ impl<E: ClientEnv> BydClient<E> {
         if !self.inner.config.mqtt_enabled || self.mqtt_is_running() {
             return;
         }
-        let session = {
+        let (session, start_gen) = {
             let state = self.state();
             if state.closed {
                 return;
             }
-            state.session.clone()
-        };
-        let Some(session) = session else {
-            return;
+            let Some(session) = state.session.clone() else {
+                return;
+            };
+            (session, state.mqtt_generation)
         };
         let bootstrap = match fetch_mqtt_bootstrap(self.context(&session)).await {
             Ok(bootstrap) => bootstrap,
@@ -1796,7 +1822,21 @@ impl<E: ClientEnv> BydClient<E> {
                 return;
             }
         };
-        let sink: Weak<dyn MqttSink> = self.inner.me.clone();
+        let (generation, sink): (u64, Weak<dyn MqttSink>) = {
+            let mut state = self.state();
+            if state.closed || state.mqtt_started || state.mqtt_generation != start_gen {
+                return;
+            }
+            state.mqtt_generation = state.mqtt_generation.wrapping_add(1);
+            let generation = state.mqtt_generation;
+            let tracked: Arc<dyn MqttSink> = Arc::new(TrackedSink {
+                inner: self.inner.me.clone(),
+                generation,
+            });
+            let sink = Arc::downgrade(&tracked);
+            state.tracked_sink = Some(tracked);
+            (generation, sink)
+        };
         match self
             .inner
             .env
@@ -1808,8 +1848,29 @@ impl<E: ClientEnv> BydClient<E> {
             )
             .await
         {
-            Ok(()) => self.state().mqtt_started = true,
-            Err(error) => log::debug!("MQTT startup failed: {error}"),
+            Ok(()) => {
+                let stop_untracked = {
+                    let mut state = self.state();
+                    if state.closed || state.mqtt_started || state.mqtt_generation != generation {
+                        // Superseded or closed while start_mqtt was awaiting (#116):
+                        // stop this runtime unless a newer tracked one is active.
+                        !state.mqtt_started
+                    } else {
+                        state.mqtt_started = true;
+                        false
+                    }
+                };
+                if stop_untracked {
+                    self.inner.env.stop_mqtt();
+                }
+            }
+            Err(error) => {
+                let mut state = self.state();
+                if state.mqtt_generation == generation {
+                    state.tracked_sink = None;
+                }
+                log::debug!("MQTT startup failed: {error}");
+            }
         }
     }
 
@@ -1830,6 +1891,8 @@ impl<E: ClientEnv> BydClient<E> {
         let (started, waiters) = {
             let mut state = self.state();
             let started = std::mem::take(&mut state.mqtt_started);
+            state.mqtt_generation = state.mqtt_generation.wrapping_add(1);
+            state.tracked_sink = None;
             (started, std::mem::take(&mut state.waiters))
         };
         if started {
@@ -1911,6 +1974,63 @@ impl ReadFetch<'_> {
             Self::Gps => Ok(gps::is_gps_info_ready(raw)),
             Self::Charge(_) | Self::Save(_) => Ok(is_charge_change_ready(raw)),
             Self::StandbySend(_) => Ok(is_send_ready(raw)),
+        }
+    }
+}
+
+/// Generation-tagged [`MqttSink`] for one started MQTT runtime.
+///
+/// Callbacks from a runtime the client no longer tracks are ignored instead of
+/// driving re-logins (pyBYD's `_from_tracked`, #116).
+struct TrackedSink<E: ClientEnv> {
+    inner: Weak<Inner<E>>,
+    generation: u64,
+}
+
+impl<E: ClientEnv> TrackedSink<E> {
+    fn tracked(&self) -> Option<BydClient<E>> {
+        let inner = self.inner.upgrade()?;
+        let current = inner
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .mqtt_generation;
+        if current != self.generation {
+            log::info!("MQTT callback from an untracked runtime, ignoring");
+            return None;
+        }
+        Some(BydClient { inner })
+    }
+}
+
+impl<E: ClientEnv> MqttSink for TrackedSink<E> {
+    fn on_event(&self, event: &MqttEvent) {
+        if let Some(client) = self.tracked() {
+            client.on_mqtt_event(event);
+        }
+    }
+
+    fn on_decrypt_error(&self) {
+        if let Some(client) = self.tracked() {
+            client.schedule_mqtt_reauth();
+        }
+    }
+
+    fn on_connack_refused(&self, consecutive: u32) {
+        if let Some(client) = self.tracked() {
+            client.on_mqtt_connack_refused(consecutive);
+        }
+    }
+
+    fn on_connected(&self) {
+        if let Some(client) = self.tracked() {
+            client.on_mqtt_connected();
+        }
+    }
+
+    fn on_disconnected(&self, reason: &str) {
+        if let Some(client) = self.tracked() {
+            client.on_mqtt_disconnected(reason);
         }
     }
 }
@@ -2391,6 +2511,8 @@ mod tests {
             me: Weak::new(),
             state: Mutex::new(State::default()),
             cars: Mutex::new(HashMap::new()),
+            login_lock: tokio::sync::Mutex::new(()),
+            session_lock: tokio::sync::Mutex::new(()),
         };
         let event = MqttEvent {
             event: "vehicleInfo".into(),
@@ -2419,5 +2541,237 @@ mod tests {
             other.env().http().base_url(),
             client.env().http().base_url()
         );
+    }
+
+    /// Minimal async environment that yields on login and MQTT startup,
+    /// mirroring pyBYD's `tests/test_concurrent_login.py` (#116).
+    struct ConcurrentEnv {
+        logins: AtomicUsize,
+        running_runtimes: AtomicUsize,
+        sinks: Mutex<Vec<Weak<dyn MqttSink>>>,
+        strong_sinks: Mutex<Vec<Arc<dyn MqttSink>>>,
+        close_on_start: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    }
+
+    impl ConcurrentEnv {
+        fn new() -> Self {
+            Self {
+                logins: AtomicUsize::new(0),
+                running_runtimes: AtomicUsize::new(0),
+                sinks: Mutex::new(Vec::new()),
+                strong_sinks: Mutex::new(Vec::new()),
+                close_on_start: Mutex::new(None),
+            }
+        }
+    }
+
+    impl Env for ConcurrentEnv {
+        fn now_ms(&self) -> i64 {
+            1_700_000_000_000
+        }
+
+        fn monotonic(&self) -> f64 {
+            1_000.0
+        }
+
+        fn random_bytes(&self) -> [u8; 16] {
+            [1; 16]
+        }
+
+        async fn sleep(&self, _seconds: f64) {
+            tokio::task::yield_now().await;
+        }
+
+        async fn post_secure(
+            &self,
+            endpoint: &str,
+            _outer: &Map<String, Value>,
+        ) -> Result<Value, Error> {
+            tokio::task::yield_now().await;
+            if endpoint == LOGIN_ENDPOINT {
+                let n = self.logins.fetch_add(1, Ordering::SeqCst) + 1;
+                let pw_key = openbyd_protocol::hashing::pwd_login_key("p");
+                let token = json!({
+                    "token": {
+                        "userId": "u",
+                        "signToken": format!("s{n}"),
+                        "encryToken": format!("e{n}"),
+                        "refreshToken": format!("r{n}"),
+                    }
+                });
+                return Ok(json!({
+                    "code": "0",
+                    "respondData": aes_encrypt_hex(&token.to_string(), &pw_key).unwrap(),
+                }));
+            }
+            // MQTT broker lookup response encrypted with the latest session key.
+            let n = self.logins.load(Ordering::SeqCst);
+            let content_key = openbyd_protocol::hashing::md5_hex(&format!("e{n}"));
+            let bootstrap = json!({"emqBroker": "127.0.0.1:1883"});
+            Ok(json!({
+                "code": "0",
+                "respondData": aes_encrypt_hex(&bootstrap.to_string(), &content_key).unwrap(),
+            }))
+        }
+
+        fn server_time_offset_ms(&self) -> i64 {
+            0
+        }
+    }
+
+    impl ClientEnv for ConcurrentEnv {
+        async fn wait_for<'a, T: Send + 'a>(
+            &'a self,
+            future: BoxFuture<'a, T>,
+            _timeout: f64,
+        ) -> Option<T> {
+            Some(future.await)
+        }
+
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            tokio::spawn(task);
+        }
+
+        fn uniform(&self, low: f64, _high: f64) -> f64 {
+            low
+        }
+
+        async fn start_mqtt(
+            &self,
+            _bootstrap: &MqttBootstrap,
+            _decrypt_key: &str,
+            _keepalive: i64,
+            sink: Weak<dyn MqttSink>,
+        ) -> Result<(), Error> {
+            tokio::task::yield_now().await;
+            if let Some(strong) = sink.upgrade() {
+                self.strong_sinks.lock().unwrap().push(strong);
+            }
+            self.sinks.lock().unwrap().push(sink);
+            self.running_runtimes.fetch_add(1, Ordering::SeqCst);
+            if let Some(hook) = self.close_on_start.lock().unwrap().take() {
+                hook();
+            }
+            Ok(())
+        }
+
+        fn stop_mqtt(&self) {
+            let current = self.running_runtimes.load(Ordering::SeqCst);
+            if current > 0 {
+                self.running_runtimes.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+
+        fn mqtt_running(&self) -> bool {
+            self.running_runtimes.load(Ordering::SeqCst) > 0
+        }
+
+        fn update_mqtt_key(&self, _decrypt_key: &str) {}
+    }
+
+    fn concurrent_client(options: ClientOptions) -> BydClient<Arc<ConcurrentEnv>> {
+        let config = BydConfig::new("user@example.com", "p");
+        BydClient::new(config, Arc::new(ConcurrentEnv::new()), options)
+    }
+
+    #[tokio::test]
+    async fn concurrent_ensure_session_logs_in_once() {
+        let client = concurrent_client(ClientOptions::default());
+        let (a, b, c) = tokio::join!(
+            client.ensure_session(),
+            client.ensure_session(),
+            client.ensure_session()
+        );
+        a.unwrap();
+        b.unwrap();
+        c.unwrap();
+        assert_eq!(client.env().logins.load(Ordering::SeqCst), 1);
+        assert_eq!(client.env().running_runtimes.load(Ordering::SeqCst), 1);
+        assert!(client.mqtt_is_running());
+    }
+
+    #[tokio::test]
+    async fn concurrent_logins_leave_one_runtime() {
+        let client = concurrent_client(ClientOptions::default());
+        let (a, b) = tokio::join!(client.ensure_session(), client.login());
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(client.env().logins.load(Ordering::SeqCst), 2);
+        assert_eq!(client.env().running_runtimes.load(Ordering::SeqCst), 1);
+        assert!(client.mqtt_is_running());
+    }
+
+    #[tokio::test]
+    async fn untracked_runtime_callbacks_are_dropped() {
+        let refused = Arc::new(Mutex::new(Vec::new()));
+        let connected = Arc::new(AtomicUsize::new(0));
+        let disconnected = Arc::new(AtomicUsize::new(0));
+        let mut options = ClientOptions::default();
+        let r = Arc::clone(&refused);
+        options.on_mqtt_connack_refused = Some(Arc::new(move |n| r.lock().unwrap().push(n)));
+        let c_flag = Arc::clone(&connected);
+        options.on_mqtt_connect = Some(Arc::new(move || {
+            c_flag.fetch_add(1, Ordering::SeqCst);
+        }));
+        let d_flag = Arc::clone(&disconnected);
+        options.on_mqtt_disconnect = Some(Arc::new(move |_| {
+            d_flag.fetch_add(1, Ordering::SeqCst);
+        }));
+        let client = concurrent_client(options);
+        client.login().await.unwrap();
+        client.login().await.unwrap();
+
+        let weak_sinks = client.env().sinks.lock().unwrap().clone();
+        assert_eq!(weak_sinks.len(), 2);
+
+        // Even while an old runtime still holds a strong ref to its sink,
+        // generation checking drops all its callbacks instead of driving recovery.
+        let strong_sinks: Vec<_> = client
+            .env()
+            .strong_sinks
+            .lock()
+            .unwrap()
+            .drain(..)
+            .collect();
+        let event = MqttEvent {
+            event: "vehicleInfo".into(),
+            vin: Some(VIN.into()),
+            topic: "t".into(),
+            payload: Map::new(),
+        };
+        strong_sinks[0].on_event(&event);
+        strong_sinks[0].on_connack_refused(720);
+        strong_sinks[0].on_decrypt_error();
+        strong_sinks[0].on_connected();
+        strong_sinks[0].on_disconnected("stale");
+        assert!(refused.lock().unwrap().is_empty());
+        assert_eq!(connected.load(Ordering::SeqCst), 0);
+        assert_eq!(disconnected.load(Ordering::SeqCst), 0);
+
+        // Current runtime callbacks still fire.
+        strong_sinks[1].on_event(&event);
+        strong_sinks[1].on_connack_refused(3);
+        strong_sinks[1].on_connected();
+        strong_sinks[1].on_disconnected("drop");
+        assert_eq!(*refused.lock().unwrap(), vec![3]);
+        assert_eq!(connected.load(Ordering::SeqCst), 1);
+        assert_eq!(disconnected.load(Ordering::SeqCst), 1);
+
+        // Once the test releases its own clones, only the current sink stays alive.
+        drop(strong_sinks);
+        assert!(weak_sinks[0].upgrade().is_none(), "old weak sink dropped");
+        assert!(weak_sinks[1].upgrade().is_some(), "current weak sink alive");
+    }
+
+    #[tokio::test]
+    async fn stop_during_mqtt_start_leaves_no_orphan() {
+        let client = concurrent_client(ClientOptions::default());
+        let to_close = client.clone();
+        *client.env().close_on_start.lock().unwrap() = Some(Box::new(move || {
+            to_close.async_close();
+        }));
+        client.login().await.unwrap();
+        assert!(!client.mqtt_is_running());
+        assert_eq!(client.env().running_runtimes.load(Ordering::SeqCst), 0);
     }
 }

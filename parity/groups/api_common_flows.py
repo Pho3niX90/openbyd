@@ -147,6 +147,18 @@ def recorded():
         guest_vins={VIN: False}, server_time_offset_ms=90_000,
         replies=[date_reply(error_reply("1001"), http_date(1_700_000_000_000)), ok], args=vehicle_args(),
     )
+    # #119: owner_user_type=None omits userType for owners while keeping "1" for guests,
+    # and the role-flip retry is signed on the server clock.
+    for script in vehicle_scripts(ENDPOINT, ok):
+        yield "api.common.post_vehicle_json", scenario(**script, args=vehicle_args(owner_user_type=None))
+    yield "api.common.post_vehicle_json", scenario(
+        guest_vins={VIN: False}, server_time_offset_ms=90_000,
+        replies=[error_reply("1001"), ok], args=vehicle_args(owner_user_type=None),
+    )
+    yield "api.common.post_vehicle_json", scenario(
+        guest_vins={VIN: True}, server_time_offset_ms=-45_000,
+        replies=[error_reply("8003"), ok], args=vehicle_args(owner_user_type=None),
+    )
 
 
 def random_inner(rng) -> dict:
@@ -184,11 +196,15 @@ def fuzz(rng):
             },
         }
         script = random_vehicle_script(rng, session, common["endpoint"])
+        owner_type = rng.choice(["0", "0", None, None, "", random_text(rng, 2)])
+        vehicle_call_args = {**common, "vin": script["vin"]}
+        if rng.random() < 0.75:
+            vehicle_call_args["owner_user_type"] = owner_type
         yield "api.common.post_vehicle_json", {
             **base,
             "server_time_offset_ms": random_offset(rng),
             "guest_vins": script["guest_vins"],
             "user_type_settled": [list(pair) for pair in script["user_type_settled"]],
             "replies": script["replies"],
-            "args": {**common, "vin": script["vin"]},
+            "args": vehicle_call_args,
         }

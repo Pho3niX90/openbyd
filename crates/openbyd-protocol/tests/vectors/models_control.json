@@ -1,4 +1,4 @@
-{"group": "models_control", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "models_control", "upstream_commit": "e75df8a01f1b9ec6beb255977f15f33c7d36bf6a", "cases": [
 {"call":"models.control.RemoteCommand","args":{"value":"LOCKDOOR"},"ok":{"name":"LOCK","value":"LOCKDOOR"}},
 {"call":"models.control.RemoteCommand","args":{"value":"OPENDOOR"},"ok":{"name":"UNLOCK","value":"OPENDOOR"}},
 {"call":"models.control.RemoteCommand","args":{"value":"OPENAIR"},"ok":{"name":"START_CLIMATE","value":"OPENAIR"}},

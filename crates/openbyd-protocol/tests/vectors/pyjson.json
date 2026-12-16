@@ -1,4 +1,4 @@
-{"group": "pyjson", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "pyjson", "upstream_commit": "e75df8a01f1b9ec6beb255977f15f33c7d36bf6a", "cases": [
 {"call":"pyjson.dumps","args":{"value":0.0,"ensure_ascii":true,"separators":"compact","sort_keys":false},"ok":"0.0"},
 {"call":"pyjson.dumps","args":{"value":-0.0,"ensure_ascii":true,"separators":"compact","sort_keys":false},"ok":"-0.0"},
 {"call":"pyjson.dumps","args":{"value":1.0,"ensure_ascii":true,"separators":"compact","sort_keys":false},"ok":"1.0"},

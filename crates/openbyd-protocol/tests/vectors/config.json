@@ -1,4 +1,4 @@
-{"group": "config", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "config", "upstream_commit": "e75df8a01f1b9ec6beb255977f15f33c7d36bf6a", "cases": [
 {"call":"config.DeviceProfile","args":{"kwargs":{}},"ok":{"ostype":"and","imei":"BANGCLE01234","mac":"00:00:00:00:00:00","model":"POCO F1","sdk":"35","mod":"Xiaomi","imei_md5":"00000000000000000000000000000000","mobile_brand":"XIAOMI","mobile_model":"POCO F1","device_type":"0","network_type":"wifi","os_type":"15","os_version":"35"}},
 {"call":"config.DeviceProfile","args":{"kwargs":{"imei":" 1 ","mod":"\u001cx\u001c"}},"ok":{"ostype":"and","imei":"1","mac":"00:00:00:00:00:00","model":"POCO F1","sdk":"35","mod":"\u001cx\u001c","imei_md5":"00000000000000000000000000000000","mobile_brand":"XIAOMI","mobile_model":"POCO F1","device_type":"0","network_type":"wifi","os_type":"15","os_version":"35"}},
 {"call":"config.DeviceProfile","args":{"kwargs":{"imei":1}},"error":"ValidationError"},

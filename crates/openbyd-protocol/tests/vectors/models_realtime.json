@@ -1,4 +1,4 @@
-{"group": "models_realtime", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "models_realtime", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
 {"call":"models.realtime.OnlineState","args":{"value":-1},"ok":{"name":"UNKNOWN","value":-1}},
 {"call":"models.realtime.OnlineState","args":{"value":0},"ok":{"name":"OFFLINE","value":0}},
 {"call":"models.realtime.OnlineState","args":{"value":1},"ok":{"name":"ONLINE","value":1}},

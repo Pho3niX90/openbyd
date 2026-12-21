@@ -1,4 +1,4 @@
-{"group": "redact", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "redact", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
 {"call":"redact.redact_for_log","args":{"value":{"password":"x","encryData":"AB","respondData":{"token":"y","name":"Seal"},"request":["a"],"list":[1,"abc",null,true,1.5]}},"ok":{"password":"<redacted>","encryData":"<redacted>","respondData":{"token":"<redacted>","name":"Seal"},"request":["a"],"list":[1,"abc",null,true,1.5]}},
 {"call":"redact.redact_for_log","args":{"value":["abcdef","Zo\u00eb \ud83d\ude97 \u6bd4\u4e9a\u8fea",""],"max_string":0},"ok":["\u2026<truncated>","\u2026<truncated>",""]},
 {"call":"redact.redact_for_log","args":{"value":["abcdef","Zo\u00eb \ud83d\ude97 \u6bd4\u4e9a\u8fea",""],"max_string":1},"ok":["a\u2026<truncated>","Z\u2026<truncated>",""]},

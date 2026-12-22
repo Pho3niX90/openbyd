@@ -1,6 +1,6 @@
 {
  "source": "pyBYD",
- "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f",
+ "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742",
  "tables_sha256": "5d7577f6298441a393898a6283b043495f3918f80d86c41191d9cf48a1c99a1f",
  "envelopes": [
   {

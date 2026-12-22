@@ -103,10 +103,12 @@ pub fn build_login_request(
     .expect("the login key is always 16 bytes of hex");
 
     let mut sign_fields = inner;
+    if !config.app_name.is_empty() {
+        sign_fields.insert("appName".into(), json!(&config.app_name));
+    }
     insert_all(
         &mut sign_fields,
         &[
-            ("appName", &config.app_name),
             ("countryCode", &config.country_code),
             ("functionType", "pwdLogin"),
             ("identifier", &config.username),
@@ -118,10 +120,12 @@ pub fn build_login_request(
     let sign = sha1_mixed(&build_sign_string(&sign_fields, &md5_hex(&config.password)));
 
     let mut outer = Map::new();
+    if !config.app_name.is_empty() {
+        outer.insert("appName".into(), json!(&config.app_name));
+    }
     insert_all(
         &mut outer,
         &[
-            ("appName", &config.app_name),
             ("countryCode", &config.country_code),
             ("encryData", &encry_data),
             ("functionType", "pwdLogin"),
@@ -618,7 +622,13 @@ mod tests {
     fn login_round_trip() {
         let config = BydConfig::new("user@example.com", "pa$$ \"wörd\" 🚗");
         let outer = build_login_request(&config, 1_700_000_000_000, &[7; 16], 1_700_000_000_005);
-        assert_eq!(outer["appName"], "pyBYD+0.0.94");
+        assert!(!outer.contains_key("appName"));
+        let mut with_app = config.clone();
+        with_app.app_name = "custom-app".into();
+        let outer_with_app =
+            build_login_request(&with_app, 1_700_000_000_000, &[7; 16], 1_700_000_000_005);
+        assert_eq!(outer_with_app["appName"], "custom-app");
+        assert_ne!(outer_with_app["sign"], outer["sign"]);
         assert!(encode_request_body(&outer).starts_with("{\"request\": \"F"));
         let token = json!({"userId": 5, "signToken": "s", "encryToken": "e"});
         let respond = aes_encrypt_hex(

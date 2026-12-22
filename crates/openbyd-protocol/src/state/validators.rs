@@ -5,7 +5,7 @@
 //!
 //! - **Section-level filters** (GPS, HVAC) look at the whole model, because
 //!   validity depends on several fields together (latitude and longitude).
-//! - **Per-field filters** (realtime zero-drop, preserve-when-none) look at one
+//! - **Per-field filters** (realtime zero-drop, clear-zero, preserve-when-none) look at one
 //!   field at a time and may keep the previous value when the incoming one is
 //!   missing or not authoritative.
 //!
@@ -13,8 +13,8 @@
 //! [`apply_gps_filters`] for GPS and [`apply_hvac_filters`] for HVAC. A filter
 //! either keeps the incoming value or asks for a replacement (usually the last
 //! known value). pyBYD's per-field filters return a `_MISSING` sentinel for
-//! "no change"; here that is `None` from [`drop_zero_value_filter`] and
-//! [`preserve_when_none_filter`].
+//! "no change"; here that is `None` from [`drop_zero_value_filter`],
+//! [`clear_zero_value_filter`] and [`preserve_when_none_filter`].
 //!
 //! Adding a rule upstream means a new filter function, an entry in the field
 //! table, and regression tests for three cases: the previous value is kept,
@@ -40,17 +40,10 @@ pub const GPS_NULL_ISLAND_THRESHOLD: f64 = 0.1;
 /// Realtime fields whose incoming `0` is not trusted: the previous value is kept.
 ///
 /// BYD's HTTP `/vehicleRealTimeResult` answers a sleeping car with zeros in
-/// place of the door locks, state of charge, range, tyre pressures and
-/// odometer. A literal `0` there is a placeholder, so the last known value is
-/// kept; on the first payload (no previous value) the `0` becomes `None`. A
-/// lock reading `UNAVAILABLE` (0) counts as a zero; a lock missing from the
-/// payload is not preserved.
-pub const ZERO_DROP_FIELD_NAMES: [&str; 17] = [
-    "left_front_door_lock",
-    "right_front_door_lock",
-    "left_rear_door_lock",
-    "right_rear_door_lock",
-    "sliding_door_lock",
+/// place of the state of charge, range, tyre pressures and odometer. A
+/// literal `0` there is a placeholder, so the last known value is kept; on the
+/// first payload (no previous value) the `0` becomes `None`.
+pub const ZERO_DROP_FIELD_NAMES: [&str; 12] = [
     "elec_percent",
     "left_front_tire_pressure",
     "right_front_tire_pressure",
@@ -63,6 +56,19 @@ pub const ZERO_DROP_FIELD_NAMES: [&str; 17] = [
     "total_mileage_v2",
     "oil_endurance",
     "oil_percent",
+];
+
+/// Door locks whose incoming `0` clears the field to `None` (unknown).
+///
+/// BYD sends `0` ([`LockState::Unavailable`]) for every lock, with a fresh
+/// timestamp, whenever the car is parked or asleep. Keeping the previous value
+/// over it would report a stale lock state (an unlocked car, say) for days.
+pub const CLEAR_ZERO_FIELD_NAMES: [&str; 5] = [
+    "left_front_door_lock",
+    "right_front_door_lock",
+    "left_rear_door_lock",
+    "right_rear_door_lock",
+    "sliding_door_lock",
 ];
 
 /// Energy-consumption strings whose last known value is kept when the incoming one is `None`.
@@ -173,103 +179,93 @@ struct Slot<T: 'static> {
     write: fn(&mut Realtime) -> &mut Option<T>,
 }
 
-/// A zero-drop field: door locks are enums, the rest are numbers.
-enum ZeroDropSlot {
-    Lock(Slot<LockState>),
-    Float(Slot<f64>),
-}
-
-const fn lock(
+const fn slot<T>(
     name: &'static str,
-    read: fn(&Realtime) -> &Option<LockState>,
-    write: fn(&mut Realtime) -> &mut Option<LockState>,
-) -> ZeroDropSlot {
-    ZeroDropSlot::Lock(Slot { name, read, write })
+    read: fn(&Realtime) -> &Option<T>,
+    write: fn(&mut Realtime) -> &mut Option<T>,
+) -> Slot<T> {
+    Slot { name, read, write }
 }
 
-const fn number(
-    name: &'static str,
-    read: fn(&Realtime) -> &Option<f64>,
-    write: fn(&mut Realtime) -> &mut Option<f64>,
-) -> ZeroDropSlot {
-    ZeroDropSlot::Float(Slot { name, read, write })
-}
-
-/// [`ZERO_DROP_FIELD_NAMES`] with their accessors, in the same order.
-const ZERO_DROP_SLOTS: [ZeroDropSlot; 17] = [
-    lock(
+/// [`CLEAR_ZERO_FIELD_NAMES`] with their accessors, in the same order.
+const CLEAR_ZERO_SLOTS: [Slot<LockState>; 5] = [
+    slot(
         "left_front_door_lock",
         |v| &v.left_front_door_lock,
         |v| &mut v.left_front_door_lock,
     ),
-    lock(
+    slot(
         "right_front_door_lock",
         |v| &v.right_front_door_lock,
         |v| &mut v.right_front_door_lock,
     ),
-    lock(
+    slot(
         "left_rear_door_lock",
         |v| &v.left_rear_door_lock,
         |v| &mut v.left_rear_door_lock,
     ),
-    lock(
+    slot(
         "right_rear_door_lock",
         |v| &v.right_rear_door_lock,
         |v| &mut v.right_rear_door_lock,
     ),
-    lock(
+    slot(
         "sliding_door_lock",
         |v| &v.sliding_door_lock,
         |v| &mut v.sliding_door_lock,
     ),
-    number("elec_percent", |v| &v.elec_percent, |v| &mut v.elec_percent),
-    number(
+];
+
+/// [`ZERO_DROP_FIELD_NAMES`] with their accessors, in the same order.
+const ZERO_DROP_SLOTS: [Slot<f64>; 12] = [
+    slot("elec_percent", |v| &v.elec_percent, |v| &mut v.elec_percent),
+    slot(
         "left_front_tire_pressure",
         |v| &v.left_front_tire_pressure,
         |v| &mut v.left_front_tire_pressure,
     ),
-    number(
+    slot(
         "right_front_tire_pressure",
         |v| &v.right_front_tire_pressure,
         |v| &mut v.right_front_tire_pressure,
     ),
-    number(
+    slot(
         "left_rear_tire_pressure",
         |v| &v.left_rear_tire_pressure,
         |v| &mut v.left_rear_tire_pressure,
     ),
-    number(
+    slot(
         "right_rear_tire_pressure",
         |v| &v.right_rear_tire_pressure,
         |v| &mut v.right_rear_tire_pressure,
     ),
-    number(
+    slot(
         "endurance_mileage",
         |v| &v.endurance_mileage,
         |v| &mut v.endurance_mileage,
     ),
-    number("ev_endurance", |v| &v.ev_endurance, |v| &mut v.ev_endurance),
-    number(
+    slot("ev_endurance", |v| &v.ev_endurance, |v| &mut v.ev_endurance),
+    slot(
         "endurance_mileage_v2",
         |v| &v.endurance_mileage_v2,
         |v| &mut v.endurance_mileage_v2,
     ),
-    number(
+    slot(
         "total_mileage",
         |v| &v.total_mileage,
         |v| &mut v.total_mileage,
     ),
-    number(
+    slot(
         "total_mileage_v2",
         |v| &v.total_mileage_v2,
         |v| &mut v.total_mileage_v2,
     ),
-    number(
+    slot(
         "oil_endurance",
         |v| &v.oil_endurance,
         |v| &mut v.oil_endurance,
     ),
-    number("oil_percent", |v| &v.oil_percent, |v| &mut v.oil_percent),
+    slot("oil_percent", |v| &v.oil_percent, |v| &mut v.oil_percent),
 ];
 
 /// The per-leg fields parsed from one preserved consumption string.
@@ -431,6 +427,17 @@ pub fn drop_zero_value_filter<T: ZeroComparable>(
     }
 }
 
+/// `_clear_zero_value_filter`: clear the field to `None` when the incoming value is `0`.
+///
+/// Returns the replacement, or `None` (pyBYD's `_MISSING`) to leave the
+/// incoming value as it is.
+pub fn clear_zero_value_filter<T: ZeroComparable>(
+    incoming_value: Option<T>,
+    incoming_present: bool,
+) -> Option<Option<T>> {
+    (incoming_present && incoming_value.is_some_and(ZeroComparable::is_zero)).then_some(None)
+}
+
 /// `_preserve_when_none_filter`: keep the previous value when the incoming one is absent or `None`.
 ///
 /// Returns the replacement, or `None` (pyBYD's `_MISSING`) to leave the
@@ -461,14 +468,14 @@ pub fn empty_realtime() -> &'static VehicleRealtimeData {
 
 /// `_apply_model_field_filters` with the realtime filter table: the per-field overrides.
 ///
-/// For each field of [`ZERO_DROP_FIELD_NAMES`] and then
-/// [`PRESERVE_WHEN_NONE_FIELD_NAMES`] the field's filter runs, and its
+/// For each field of [`ZERO_DROP_FIELD_NAMES`], [`CLEAR_ZERO_FIELD_NAMES`] and
+/// then [`PRESERVE_WHEN_NONE_FIELD_NAMES`] the field's filter runs, and its
 /// replacement (if any) is collected.
 ///
 /// pyBYD decides "present" from pydantic's `model_fields_set`. Every one of
 /// these fields defaults to `None`, sentinel cleaning removes keys before
 /// validation and the sentinel rules clear values to `None`, so a field that
-/// was not in the payload always reads `None`, and both filters only act on
+/// was not in the payload always reads `None`, and the filters only act on
 /// `0` (which must have come from the payload) or on `None` (where presence
 /// does not change the answer). Presence is therefore taken as "the value is
 /// not `None`", which gives the same overrides.
@@ -478,23 +485,15 @@ pub fn apply_model_field_filters(
 ) -> RealtimeUpdates {
     let mut updates = RealtimeUpdates::new();
     for slot in &ZERO_DROP_SLOTS {
-        match slot {
-            ZeroDropSlot::Lock(slot) => {
-                let value = *(slot.read)(incoming);
-                if let Some(kept) =
-                    drop_zero_value_filter(*(slot.read)(previous), value, value.is_some())
-                {
-                    updates.push((slot.name, RealtimeOverride::Lock(kept)));
-                }
-            }
-            ZeroDropSlot::Float(slot) => {
-                let value = *(slot.read)(incoming);
-                if let Some(kept) =
-                    drop_zero_value_filter(*(slot.read)(previous), value, value.is_some())
-                {
-                    updates.push((slot.name, RealtimeOverride::Float(kept)));
-                }
-            }
+        let value = *(slot.read)(incoming);
+        if let Some(kept) = drop_zero_value_filter(*(slot.read)(previous), value, value.is_some()) {
+            updates.push((slot.name, RealtimeOverride::Float(kept)));
+        }
+    }
+    for slot in &CLEAR_ZERO_SLOTS {
+        let value = *(slot.read)(incoming);
+        if let Some(cleared) = clear_zero_value_filter(value, value.is_some()) {
+            updates.push((slot.name, RealtimeOverride::Lock(cleared)));
         }
     }
     for legs in &LEG_SLOTS {
@@ -611,18 +610,17 @@ fn write_override(model: &mut VehicleRealtimeData, name: &str, value: RealtimeOv
         model.tire_press_unit = *unit;
         return;
     }
-    for slot in &ZERO_DROP_SLOTS {
-        match (slot, &value) {
-            (ZeroDropSlot::Lock(slot), RealtimeOverride::Lock(lock)) if slot.name == name => {
-                *(slot.write)(model) = *lock;
-                return;
-            }
-            (ZeroDropSlot::Float(slot), RealtimeOverride::Float(number)) if slot.name == name => {
-                *(slot.write)(model) = *number;
-                return;
-            }
-            _ => {}
-        }
+    if let RealtimeOverride::Lock(lock) = &value
+        && let Some(slot) = CLEAR_ZERO_SLOTS.iter().find(|slot| slot.name == name)
+    {
+        *(slot.write)(model) = *lock;
+        return;
+    }
+    if let RealtimeOverride::Float(number) = &value
+        && let Some(slot) = ZERO_DROP_SLOTS.iter().find(|slot| slot.name == name)
+    {
+        *(slot.write)(model) = *number;
+        return;
     }
     for legs in &LEG_SLOTS {
         match &value {
@@ -652,8 +650,10 @@ fn write_override(model: &mut VehicleRealtimeData, name: &str, value: RealtimeOv
 ///
 /// The rules:
 ///
-/// - zero-drop gating of selected fields (door locks, state of charge, range,
-///   tyre pressures, odometer): see [`ZERO_DROP_FIELD_NAMES`];
+/// - zero-drop gating of selected fields (state of charge, range, tyre
+///   pressures, odometer): see [`ZERO_DROP_FIELD_NAMES`];
+/// - door-lock placeholder zeros cleared to `None`: see
+///   [`CLEAR_ZERO_FIELD_NAMES`];
 /// - preserve-when-none for the energy-consumption strings: see
 ///   [`PRESERVE_WHEN_NONE_FIELD_NAMES`];
 /// - the cross-field guard keeping `tire_press_unit` when all four incoming

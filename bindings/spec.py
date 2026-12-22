@@ -803,7 +803,13 @@ def features() -> list[Feature]:
                         option("temperature", FLOAT, 21.0, "Target temperature in °C."),
                         option("duration", INT, 20, "Run time in minutes: 10, 15, 20, 25 or 30."),
                         option("cycle_mode", opt(INT), None, "1 fresh air, 2 recirculate; null keeps a running session's setting."),
-                        option("fan_level", opt(INT), None, "Fan speed 1-7; null keeps a running session's speed."),
+                        option(
+                            "fan_level",
+                            opt(INT),
+                            None,
+                            "Fan speed 1-7; null keeps a running session's speed. A level is sent in manual A/C "
+                            "mode, as some cars ignore it in auto.",
+                        ),
                     ),
                     options_name="ClimateOptions",
                 ),

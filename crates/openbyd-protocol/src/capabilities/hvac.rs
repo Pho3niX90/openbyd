@@ -20,6 +20,12 @@ const WHEEL_OFF: i64 = 1;
 /// `AirCirculationMode.EXTERNAL` and `.INTERNAL`.
 const EXTERNAL_AIR: i64 = 1;
 const INTERNAL_AIR: i64 = 2;
+/// `AirConditioningMode.AUTO` and `.MANUAL`.
+const AUTO_MODE: i64 = 1;
+const MANUAL_MODE: i64 = 2;
+/// `HvacWindMode.FACE` and `.FACE_FOOT`.
+const FACE_VENTS: i64 = 1;
+const FACE_FOOT_VENTS: i64 = 2;
 
 /// The fields of an HVAC status that `HvacCapability.start` reads.
 ///
@@ -36,6 +42,10 @@ pub struct HvacReading {
     pub cycle_choice: Option<i64>,
     /// `wind_position` (`HvacWindPosition`).
     pub wind_position: Option<i64>,
+    /// `air_conditioning_mode` (`AirConditioningMode`).
+    pub air_conditioning_mode: Option<i64>,
+    /// `wind_mode` (`HvacWindMode`).
+    pub wind_mode: Option<i64>,
 }
 
 impl HvacReading {
@@ -46,6 +56,8 @@ impl HvacReading {
             status: status.status.map(IntEnum::value),
             cycle_choice: status.cycle_choice.map(IntEnum::value),
             wind_position: status.wind_position.map(IntEnum::value),
+            air_conditioning_mode: status.air_conditioning_mode.map(IntEnum::value),
+            wind_mode: status.wind_mode.map(IntEnum::value),
         }
     }
 
@@ -61,6 +73,8 @@ impl HvacReading {
         apply("status", &mut reading.status);
         apply("cycle_choice", &mut reading.cycle_choice);
         apply("wind_position", &mut reading.wind_position);
+        apply("air_conditioning_mode", &mut reading.air_conditioning_mode);
+        apply("wind_mode", &mut reading.wind_mode);
         reading
     }
 }
@@ -75,7 +89,10 @@ pub struct ClimateStart {
     /// Air source: 1 fresh, 2 recirculate. `None` keeps the running
     /// session's setting, or recirculates.
     pub cycle_mode: Option<i64>,
-    /// Fan speed 1-7. `None` keeps the running session's speed, or lets the car pick.
+    /// Fan speed 1-7. `None` keeps the running session's speed, or lets the
+    /// car pick. A level is sent in manual A/C mode, as some cars ignore it
+    /// in auto; air then goes to face and feet, unless a running manual
+    /// session already uses other vents.
     pub fan_level: Option<i64>,
 }
 
@@ -155,7 +172,9 @@ impl HvacCapability {
     /// scale matches the car's range). While climate runs, unset settings
     /// keep the session's own, and a change of the setpoint alone is sent as
     /// a setpoint adjustment (`airSet` `"14"`), which keeps the session and
-    /// its auto-off timer. Projects HVAC status `ON`, the setpoint and the fan level.
+    /// its auto-off timer. A fan level is sent in manual mode with a wind
+    /// mode, and a running manual session stays manual. Projects HVAC status
+    /// `ON`, the setpoint, the fan level and, when manual, the mode and vents.
     pub fn start(
         &self,
         start: &ClimateStart,
@@ -165,6 +184,8 @@ impl HvacCapability {
         let mut cycle_mode = start.cycle_mode;
         let mut fan_level = start.fan_level;
         let mut air_set = None;
+        let mut manual = fan_level.is_some();
+        let mut wind_mode = FACE_FOOT_VENTS;
         if let Some(hvac) = hvac
             && hvac.status == Some(HVAC_ON)
         {
@@ -177,15 +198,28 @@ impl HvacCapability {
             if keeps(cycle_mode, current_cycle) && keeps(fan_level, current_fan) {
                 air_set = Some("14".to_owned());
             }
+            // A restart must not drop a manual session back to auto. The car
+            // picked the vents of an auto session, so only a manual
+            // session's are kept.
+            if hvac.air_conditioning_mode == Some(MANUAL_MODE) {
+                manual = true;
+                if let Some(vents) = hvac.wind_mode.filter(|vents| *vents >= FACE_VENTS) {
+                    wind_mode = vents;
+                }
+            }
             cycle_mode = cycle_mode.or(current_cycle);
             fan_level = fan_level.or(current_fan);
         }
+        // Manual mode without a level would leave the fan at its lowest.
+        let manual = manual && fan_level.is_some();
         let params = ClimateStartParams::new(ClimateStartArgs {
             temperature: Some(start.temperature),
             time_span: Some(time_span),
             temp_offset: Self::temp_offset(hvac),
             cycle_mode: cycle_mode.unwrap_or(INTERNAL_AIR),
             wind_level: fan_level,
+            air_conditioning_mode: if manual { MANUAL_MODE } else { AUTO_MODE },
+            wind_mode: manual.then_some(wind_mode),
             air_set,
             ..ClimateStartArgs::default()
         })
@@ -200,6 +234,14 @@ impl HvacCapability {
                 "wind_position",
                 json!(fan_level),
             ));
+        }
+        if manual {
+            specs.push(ProjectionSpec::new(
+                "hvac",
+                "air_conditioning_mode",
+                json!(MANUAL_MODE),
+            ));
+            specs.push(ProjectionSpec::new("hvac", "wind_mode", json!(wind_mode)));
         }
         Ok(CommandPlan {
             specs,

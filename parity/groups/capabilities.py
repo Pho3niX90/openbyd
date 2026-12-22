@@ -224,6 +224,8 @@ for _file, (_class, _methods, _flags) in CLASSES.items():
 
 HAN_HVAC = {"vdeTempRangeMin": 17, "vdeTempRangeMax": 33, "pm": 5}
 RUNNING = {"status": 1, "cycleChoice": 1, "windPosition": 3, "pm": 5}
+# A running session in manual mode, with air to the feet (pyBYD #124).
+MANUAL = {"status": 1, "cycleChoice": 2, "windPosition": 3, "airConditioningMode": 2, "windMode": 3, "pm": 5}
 SEATS_ON = {"status": 1, "mainSeatHeatState": 3, "copilotSeatHeatState": 2, "mainSeatVentilationState": 1,
             "copilotSeatVentilationState": 0, "lrSeatHeatState": 2, "rrSeatVentilationState": 3,
             "stearingWheelHeatState": -1, "pm": 4}
@@ -266,6 +268,13 @@ def _upstream() -> Iterator[tuple[str, dict[str, Any]]]:
     yield case("hvac", state={"hvac": RUNNING}, method="start", args=_start(temperature=22, cycle_mode=1, fan_level=3))
     yield case("hvac", state={"hvac": RUNNING}, method="start", args=_start(temperature=22, cycle_mode=2))
     yield case("hvac", state={"hvac": {"status": 2, "pm": 5}}, method="start", args=_start(temperature=22))
+    # tests/test_issue_123.py: a fan level needs manual mode and a wind mode; a manual session keeps its own.
+    yield case("hvac", state={"hvac": {"status": 2, "pm": 5}}, method="start", args=_start(fan_level=6))
+    for args in (_start(cycle_mode=1), _start(cycle_mode=1, fan_level=5), _start(temperature=22), _start(fan_level=3)):
+        yield case("hvac", state={"hvac": MANUAL}, method="start", args=args)
+        yield case("hvac", state={"hvac": {**MANUAL, "airConditioningMode": 1, "windMode": 4}}, method="start", args=args)
+    yield case("hvac", state={"hvac": {**MANUAL, "airConditioningMode": 1, "windMode": 4}}, method="start",
+               args=_start(fan_level=6))
     # The range is fetched when no HVAC status is known; a failed fetch falls back to 15-31.
     yield case("hvac", state=blank, method="start", args=_start(),
                refresh={"result": {"status": 2, "vdeTempRangeMin": 17, "vdeTempRangeMax": 33, "pm": 5}})
@@ -328,12 +337,22 @@ def _rule_cases() -> Iterator[tuple[str, dict[str, Any]]]:
                     {"status": -1, "cycleChoice": 1, "windPosition": 3}, {"status": "1", "windPosition": "5"}):
         yield case("hvac", state={"hvac": running}, method="start", args={})
         yield case("hvac", state={"hvac": running}, method="start", args={"cycle_mode": 1})
+    # Manual mode: every vent, no known fan speed, unknown modes, and a session that is off.
+    for wind_mode in (None, -1, 0, 1, 2, 3, 4, 5, 9):
+        for fan_level in (None, 5):
+            yield case("hvac", state={"hvac": {**MANUAL, "windMode": wind_mode}}, method="start",
+                       args={"cycle_mode": 1, "fan_level": fan_level})
+    for changes in ({"windPosition": None}, {"windPosition": 0}, {"airConditioningMode": None},
+                    {"airConditioningMode": -1}, {"airConditioningMode": 3}, {"status": 2}):
+        for args in ({}, {"cycle_mode": 1}, {"fan_level": 5}):
+            yield case("hvac", state={"hvac": {**MANUAL, **changes}}, method="start", args=args)
     # Refresh: the reply, a non-pyBYD error, an invalid payload; none when the state is known.
     yield case("hvac", state=None, method="start", args={}, refresh={"result": HAN_HVAC})
     yield case("hvac", state={"hvac": None}, method="start", args={}, refresh={"error": {"class": "ValueError"}})
     yield case("hvac", state={"hvac": None}, method="start", args={}, refresh={"result": []})
     yield case("hvac", state={"hvac": None}, method="start", args={"fan_level": 9}, refresh={"result": HAN_HVAC})
     yield case("hvac", state={"hvac": RUNNING}, method="start", args={}, refresh={"result": HAN_HVAC})
+    yield case("hvac", state={"hvac": None}, method="start", args={}, refresh={"result": MANUAL})
     for error in COMMAND_ERRORS[:4]:
         yield case("hvac", state={"hvac": None}, method="start", args={}, refresh={"error": error})
     # Windows without an open command; finder and trunk directions.
@@ -387,7 +406,7 @@ def random_state(rng: random.Random) -> dict[str, Any] | None:
         return None
     hvac = None if rng.random() < 0.3 else random_hvac(rng)
     if hvac is not None and rng.random() < 0.5:
-        hvac.update(rng.choice([RUNNING, SEATS_ON, HAN_HVAC, {"status": rng.choice([1, 2, -1, 0])}]))
+        hvac.update(rng.choice([RUNNING, MANUAL, SEATS_ON, HAN_HVAC, {"status": rng.choice([1, 2, -1, 0])}]))
     realtime = None if rng.random() < 0.4 else random_realtime(rng)
     if realtime is not None and rng.random() < 0.4:
         realtime.update(REALTIME_SEATS)

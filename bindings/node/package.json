@@ -1,6 +1,6 @@
 {
   "name": "openbyd",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Unofficial client for the BYD overseas app API, with a Rust core",
   "keywords": [
     "byd",

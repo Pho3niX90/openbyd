@@ -231,7 +231,7 @@ impl BydModel for Vehicle {
             vehicle_fun_learn_info: fields.get(
                 "vehicle_fun_learn_info",
                 IndexMap::new(),
-                |value| coerce::dict(value, coerce::int),
+                parse_fun_learn_info,
             ),
         };
         fields.finish()?;
@@ -293,4 +293,30 @@ mod tests {
         assert_eq!(vehicle.pic_set_url, "5");
         assert!(!vehicle.is_shared());
     }
+
+    #[test]
+    fn fun_learn_info_skips_non_int_entries() {
+        let vehicle = Vehicle::parse(
+            &json!({"vehicleFunLearnInfo": {"openWindowLearnInfo": 1, "musics": "[]"}}),
+            &Value::Null,
+        )
+        .unwrap();
+        assert_eq!(vehicle.vehicle_fun_learn_info.get("openWindowLearnInfo"), Some(&1));
+        assert!(!vehicle.vehicle_fun_learn_info.contains_key("musics"));
+    }
+}
+
+/// Parses `vehicleFunLearnInfo` keeping integer flags and ignoring non-integer
+/// entries BYD occasionally adds (such as `"musics": "[]"`).
+fn parse_fun_learn_info(value: &Value) -> Result<IndexMap<String, i64>, ValidationError> {
+    let Value::Object(entries) = value else {
+        return Err(ValidationError::new("dict_type"));
+    };
+    let mut out = IndexMap::new();
+    for (key, element) in entries {
+        if let Ok(int) = coerce::int(element) {
+            out.insert(key.clone(), int);
+        }
+    }
+    Ok(out)
 }

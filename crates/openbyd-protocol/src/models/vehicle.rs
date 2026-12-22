@@ -354,7 +354,7 @@ impl BydModel for Vehicle {
             vehicle_fun_learn_info: fields.get(
                 "vehicle_fun_learn_info",
                 IndexMap::new(),
-                |value| coerce::dict(value, coerce::int),
+                parse_fun_learn_info,
             ),
         };
         fields.finish()?;
@@ -393,6 +393,25 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         })(),
         _ => return None,
     })
+}
+
+/// Parses `vehicleFunLearnInfo` keeping integer flags and ignoring non-integer
+/// entries BYD may send (such as `"musics": "[]"`).
+fn parse_fun_learn_info(value: &Value) -> Result<IndexMap<String, i64>, ValidationError> {
+    let Value::Object(entries) = value else {
+        return Err(ValidationError::new("dict_type"));
+    };
+    let mut out = IndexMap::new();
+    for (key, element) in entries {
+        match coerce::int(element) {
+            Ok(int) => {
+                out.insert(key.clone(), int);
+            }
+            Err(err) if err.is_validation() => continue,
+            Err(err) => return Err(err.at(key.clone())),
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -451,5 +470,8 @@ mod tests {
         assert_eq!(guest.granted_permission_codes().len(), 2);
         assert!(parse(json!({"vehicleFunLearnInfo": {"otaUpgrade": 1}})).ota_upgrade_supported());
         assert!(!parse(json!({"vehicleFunLearnInfo": {"otaUpgrade": 0}})).ota_upgrade_supported());
+        let with_non_int = parse(json!({"vehicleFunLearnInfo": {"otaUpgrade": 1, "musics": "[]"}}));
+        assert!(with_non_int.ota_upgrade_supported());
+        assert!(!with_non_int.vehicle_fun_learn_info.contains_key("musics"));
     }
 }

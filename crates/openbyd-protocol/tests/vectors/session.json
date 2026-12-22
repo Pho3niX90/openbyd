@@ -1,4 +1,4 @@
-{"group": "session", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "session", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"session.Session","args":{"session":{"user_id":"1234567","sign_token":"SIGNTOKEN-synthetic","encry_token":"ENCRYTOKEN-synthetic","created_at":100.0,"ttl":43200.0},"now":100.0},"ok":{"user_id":"1234567","sign_token":"SIGNTOKEN-synthetic","encry_token":"ENCRYTOKEN-synthetic","refresh_token":"","created_at":100.0,"ttl":43200.0}},
 {"call":"session.Session","args":{"session":{"user_id":"1234567","sign_token":"SIGNTOKEN-synthetic","encry_token":"ENCRYTOKEN-synthetic","created_at":100.0,"ttl":43200.0},"now":43300.0},"ok":{"user_id":"1234567","sign_token":"SIGNTOKEN-synthetic","encry_token":"ENCRYTOKEN-synthetic","refresh_token":"","created_at":100.0,"ttl":43200.0}},
 {"call":"session.Session","args":{"session":{"user_id":"1234567","sign_token":" padded\t","encry_token":"ENCRYTOKEN-synthetic","created_at":100.0,"ttl":"60"},"now":159.5},"ok":{"user_id":"1234567","sign_token":"padded","encry_token":"ENCRYTOKEN-synthetic","refresh_token":"","created_at":100.0,"ttl":60.0}},

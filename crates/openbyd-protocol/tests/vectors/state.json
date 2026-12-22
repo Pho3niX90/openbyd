@@ -1,4 +1,4 @@
-{"group": "state", "upstream_commit": "fed7aad631a7ef148a4a906a859c5a4a312c476f", "cases": [
+{"group": "state", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"state._has_valid_coordinates","args":{"gps":{"latitude":52.0,"longitude":4.0,"speed":60.0}},"ok":true},
 {"call":"state._has_valid_coordinates","args":{"gps":{}},"ok":false},
 {"call":"state._has_valid_coordinates","args":{"gps":{"latitude":0.001,"longitude":0.002}},"ok":false},

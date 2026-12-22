@@ -53,7 +53,7 @@ from pybyd._capabilities.seat import SeatLevel, SeatPosition
 
 from parity.car_support import COMMAND_ERRORS, ScriptExhausted, describe, scripted_error
 from parity.framework import ROOT, Group
-from parity.groups.capabilities import HAN_HVAC, REALTIME_SEATS, RUNNING, SEATS_ON, params_json, random_error
+from parity.groups.capabilities import HAN_HVAC, MANUAL, REALTIME_SEATS, RUNNING, SEATS_ON, params_json, random_error
 from parity.groups.models_latest_config import LATEST_SAMPLES
 from parity.groups.models_realtime import ENERGY_CONTEXTS, energy, python_context
 from parity.groups.mqtt import STATUS_PUSHES, random_status_push
@@ -638,6 +638,14 @@ def _projections() -> Iterator[tuple[str, dict[str, Any]]]:
                               call("hvac", "start", {"temperature": 22.0, "cycle_mode": 2}, err(TIMEOUT)),
                               call("hvac", "start", {"temperature": 23.0, "fan_level": 3}, ok()),
                               call("hvac", "stop", {}, ok()), call("hvac", "start", {"temperature": 23.0}, ok())])
+    # tests/test_issue_123.py: a restart before the status is refreshed reads the projected mode and vents.
+    yield sequence("BydCar", [update("hvac", ok({"status": 2, "pm": 5})),
+                              call("hvac", "start", {"temperature": 21.0, "duration": 10, "fan_level": 6}, ok()), READ,
+                              call("hvac", "start", {"temperature": 21.0, "duration": 10, "cycle_mode": 1}, ok()), READ,
+                              update("hvac", ok({**MANUAL, "windPosition": 6, "windMode": 2})), READ])
+    yield sequence("BydCar", [update("hvac", ok(MANUAL)),
+                              call("hvac", "start", {"temperature": 22.0, "fan_level": 7}, err(TIMEOUT)),
+                              call("hvac", "start", {"temperature": 22.0, "cycle_mode": 1}, ok()), READ])
     yield sequence("BydCar", [update("hvac", ok(HVAC_PLACEHOLDER)), call("battery", "heat", {"on": True}, ok()),
                               update("realtime", ok({"batteryHeatState": 1}, context=EV)),
                               call("battery", "heat", {"on": False}, err(TIMEOUT))])
@@ -799,7 +807,7 @@ def random_op(rng: random.Random) -> dict[str, Any]:
     if roll < 0.12:
         return update("realtime", _random_reply(rng, random_realtime(rng)) | {"context": rng.choice(ENERGY_CONTEXTS)})
     if roll < 0.18:
-        return update("hvac", _random_reply(rng, rng.choice([random_hvac(rng), RUNNING, SEATS_ON, HAN_HVAC])))
+        return update("hvac", _random_reply(rng, rng.choice([random_hvac(rng), RUNNING, MANUAL, SEATS_ON, HAN_HVAC])))
     if roll < 0.22:
         return update("gps", _random_reply(rng, random_gps(rng)))
     if roll < 0.26:
@@ -823,7 +831,7 @@ def random_op(rng: random.Random) -> dict[str, Any]:
             args = {"on": rng.random() < 0.5}
         replies = [_random_reply(rng, REMOTE_OK)]
         if target == "hvac" and method == "start" and rng.random() < 0.5:
-            replies.insert(0, _random_reply(rng, rng.choice([random_hvac(rng), HAN_HVAC, RUNNING])))
+            replies.insert(0, _random_reply(rng, rng.choice([random_hvac(rng), HAN_HVAC, RUNNING, MANUAL])))
         if rng.random() < 0.05:
             replies = []
         return call(target, method, args, *replies)

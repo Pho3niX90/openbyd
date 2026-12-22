@@ -24,8 +24,20 @@ pub const GPS_PERMISSION_DENIED_CODES: [&str; 1] = ["8002"];
 
 /// Whether a GPS reply has meaningful content: not empty, and more than a
 /// bare `requestSerial`.
+///
+/// `res` 1 means the car has not answered yet: the result endpoint then
+/// returns a zero placeholder (timestamp 0, coordinates 0) that must not end
+/// the polling.
 pub fn is_gps_info_ready(gps_info: &Map<String, Value>) -> bool {
-    !gps_info.is_empty() && !(gps_info.len() == 1 && gps_info.contains_key("requestSerial"))
+    if gps_info.is_empty() || (gps_info.len() == 1 && gps_info.contains_key("requestSerial")) {
+        return false;
+    }
+    // pyBYD's `str(res) != "1"`: 1.0 and true are not pending.
+    match gps_info.get("res") {
+        Some(Value::Number(res)) => res.as_i64() != Some(1),
+        Some(Value::String(res)) => res != "1",
+        _ => true,
+    }
 }
 
 /// Fetches one GPS endpoint and returns the reply's data with the serial to
@@ -125,6 +137,12 @@ mod tests {
         assert_eq!(ready(json!({})).unwrap(), json!(false));
         assert_eq!(ready(json!({"requestSerial": "S"})).unwrap(), json!(false));
         assert_eq!(ready(json!({"latitude": 52.0})).unwrap(), json!(true));
+        for pending in [json!(1), json!("1")] {
+            assert_eq!(ready(json!({ "res": pending })).unwrap(), json!(false));
+        }
+        for answered in [json!(2), json!("2"), json!(1.0), json!(true), json!(null)] {
+            assert_eq!(ready(json!({ "res": answered })).unwrap(), json!(true));
+        }
         for falsy in [json!(null), json!(false), json!(""), json!([]), json!(0)] {
             assert_eq!(ready(falsy).unwrap(), json!(false));
         }

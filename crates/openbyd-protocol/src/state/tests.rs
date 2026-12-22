@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use super::engine::{dumped_override, py_equals};
 use super::validators::{
-    RealtimeOverride, drop_zero_value_filter, preserve_when_none_filter, realtime_filter_updates,
-    updates_to_json,
+    RealtimeOverride, clear_zero_value_filter, drop_zero_value_filter, preserve_when_none_filter,
+    realtime_filter_updates, updates_to_json,
 };
 use super::*;
 use crate::models::base::BydModel;
@@ -65,9 +65,15 @@ fn per_field_filters() {
     assert_eq!(drop_zero_value_filter(Some(2.0), Some(0.0), false), None);
     assert_eq!(drop_zero_value_filter(Some(2.0), Some(1.0), true), None);
     assert_eq!(
-        drop_zero_value_filter(Some(LockState::Locked), Some(LockState::Unavailable), true),
-        Some(Some(LockState::Locked))
+        clear_zero_value_filter(Some(LockState::Unavailable), true),
+        Some(None)
     );
+    assert_eq!(
+        clear_zero_value_filter(Some(LockState::Unavailable), false),
+        None
+    );
+    assert_eq!(clear_zero_value_filter(Some(LockState::Locked), true), None);
+    assert_eq!(clear_zero_value_filter(None::<LockState>, true), None);
     let previous = Some("a".to_owned());
     assert_eq!(
         preserve_when_none_filter(&None::<String>, &None, false),
@@ -104,12 +110,17 @@ fn realtime_rules_from_rust() {
     )));
     let json = updates_to_json(&updates);
     assert_eq!(json["elec_percent"], json!(80.0));
-    assert_eq!(json["left_front_door_lock"], json!(2));
+    assert_eq!(json["left_front_door_lock"], Value::Null);
+    assert!(
+        json.as_object()
+            .unwrap()
+            .contains_key("left_front_door_lock")
+    );
     assert_eq!(json["tire_press_unit"], json!(2));
     assert_eq!(json["total_energy_ev_unit"], json!("kWh/100km"));
     let filtered = apply_realtime_filters(Some(&previous), incoming);
     assert_eq!(filtered.elec_percent, Some(80.0));
-    assert_eq!(filtered.left_front_door_lock, Some(LockState::Locked));
+    assert_eq!(filtered.left_front_door_lock, None);
     assert_eq!(filtered.total_energy.as_deref(), Some("16.6kW·h/100km"));
     assert_eq!(filtered.tire_press_unit, Some(TirePressureUnit::Psi));
 

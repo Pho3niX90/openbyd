@@ -237,6 +237,7 @@ def recorded():
         yield "client.rename_vehicle", client_case(state=logged_in(), replies=[reply], vin=VIN, name=name)
     yield "client.get_hvac_status", client_case(config={**SAMPLE_CONFIG, "mqtt_enabled": False}, replies=[login_replies()[0], ok_reply(SAMPLE_SESSION, {})], vin=VIN)
     yield from upstream_109_cases()
+    yield from pending_gps_cases()
     yield from guest_and_ota_cases()
 
 
@@ -265,6 +266,20 @@ RANGE_TREE = [
 ]
 GUEST_VEHICLE = {**VEHICLE, "empowerType": -1, "empowerId": 114149, "rangeDetailList": RANGE_TREE}
 EMPOWER = {"empowerControlPwdStatus": False, "data": {"empowerId": 114149, "detailList": RANGE_TREE}}
+
+
+def pending_gps_cases():
+    # pyBYD #122: res 1 with a zero placeholder keeps the poll going, from the
+    # trigger or a poll, until the car answers or the attempts run out.
+    waiting = {"res": 1, "data": {"gpsTimeStamp": 0, "latitude": 0.0, "longitude": 0.0, "direction": 0.0}}
+    answered = ready({"res": 2, "data": {"gpsTimeStamp": 1700000000, "latitude": 52.0, "longitude": 4.0}})
+    for replies in [
+        [pending(), ready(waiting), ready(waiting), answered],
+        [ready(waiting), ready(waiting), answered],
+        [pending(), ready({**waiting, "res": "1"}), answered],
+        [pending(), *[ready(waiting)] * 10],
+    ]:
+        yield "client.get_gps_info", client_case(state=logged_in(vehicles=[VEHICLE]), replies=replies, vin=VIN, **FAST)
 
 
 def guest_and_ota_cases():

@@ -485,6 +485,7 @@ PARAM_SAMPLES: dict[str, list[dict[str, Any]]] = {
         {"temperature": 22, "copilot_temperature": 24, "cycle_mode": 1, "wind_level": 3, "air_set": "14"},
         {"copilot_temperature": 22},
         {"temperature": 21, "remote_mode": 1},
+        {"temperature": 21, "time_span": 1, "air_conditioning_mode": 2, "wind_mode": 2, "wind_level": 6},
         {"temperature": 21, "airSet": "14", "timeSpan": 5, "cycleMode": 1},
     ],
     "models.control.ClimateScheduleParams": [
@@ -510,7 +511,7 @@ INVALID: dict[str, list[dict[str, Any]]] = {
     "models.control.ControlParams": [{"x": 1}, {"chairType": "1"}],
     "models.control.ClimateStartParams": [
         {"temperature": 33}, {"temperature": 15, "temp_offset": 16.0}, {"time_span": 0}, {"time_span": 6},
-        {"cycle_mode": -1}, {"temperature": 21, "booking_id": 1}, {"cycle_mode": 1, "cycleMode": 2},
+        {"cycle_mode": -1}, {"wind_mode": -1}, {"temperature": 21, "booking_id": 1}, {"cycle_mode": 1, "cycleMode": 2},
         {"cycleMode": 2, "cycle_mode": 1}, {"tempOffset": 16, "temperature": 30}, {"temperature": "inf", "temp_offset": "inf"},
         {"mainSettingTemp": 7},
     ],

@@ -108,8 +108,11 @@ class HvacFeature(_Feature):
 
         ``temperature`` in °C, ``duration`` in minutes (10, 15, 20, 25 or 30),
         ``cycle_mode`` 1 fresh air or 2 recirculate, ``fan_level`` 1-7;
-        ``None`` keeps a running session's setting. Without a known HVAC
-        status the status is fetched first, as pyBYD does.
+        ``None`` keeps a running session's setting. A fan level is sent in
+        manual A/C mode, as some cars ignore it in auto; air then goes to
+        face and feet, unless a running manual session already uses other
+        vents. Without a known HVAC status the status is fetched first, as
+        pyBYD does.
         """
         await self._run(
             "start", temperature=temperature, duration=duration, cycle_mode=cycle_mode, fan_level=fan_level

@@ -1,6 +1,6 @@
 {
  "version": "0.1.4",
- "pybyd_commit": "4f246126c00af732e62e40545a30f2e119798742",
+ "pybyd_commit": "d60459f24a4844d495fd46b5390f060efc151e06",
  "structs": [
   {
    "name": "ClimateBooking",
@@ -737,6 +737,14 @@
      "default": null
     },
     {
+     "name": "wind_mode",
+     "type": {
+      "opt": "int"
+     },
+     "required": false,
+     "default": null
+    },
+    {
      "name": "air_set",
      "type": {
       "opt": "str"
@@ -814,6 +822,14 @@
      "default": null
     },
     {
+     "name": "wind_mode",
+     "type": {
+      "opt": "int"
+     },
+     "required": false,
+     "default": null
+    },
+    {
      "name": "air_set",
      "type": {
       "opt": "str"
@@ -842,14 +858,6 @@
      "type": "int",
      "required": false,
      "default": 0
-    },
-    {
-     "name": "wind_mode",
-     "type": {
-      "opt": "int"
-     },
-     "required": false,
-     "default": null
     }
    ]
   },

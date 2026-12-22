@@ -1080,6 +1080,8 @@ pub struct ClimateStartArgs {
     pub air_conditioning_mode: i64,
     /// Fan level, `>= 0`.
     pub wind_level: Option<i64>,
+    /// Airflow direction (see [`crate::models::hvac::HvacWindMode`]), `>= 0`. Not sent when `None`.
+    pub wind_mode: Option<i64>,
     /// OPENAIR operation: `None` starts a session, `"14"` adjusts the setpoint of a running one.
     pub air_set: Option<String>,
 }
@@ -1096,6 +1098,7 @@ impl Default for ClimateStartArgs {
             air_accuracy: 1,
             air_conditioning_mode: 1,
             wind_level: None,
+            wind_mode: None,
             air_set: None,
         }
     }
@@ -1140,6 +1143,9 @@ impl ClimateStartParams {
         if let Some(wind_level) = args.wind_level {
             check_bounds("wind_level", wind_level, Some(0), None, &mut failures);
         }
+        if let Some(wind_mode) = args.wind_mode {
+            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
+        }
         failures.finish()?;
         check_temps(
             [args.temperature, args.copilot_temperature],
@@ -1161,6 +1167,7 @@ impl ClimateStartParams {
             air_accuracy: reader.get("air_accuracy", 1, bounded(Some(0), None)),
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
+            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
             air_set: reader.opt("air_set", stripped),
         };
         reader.finish()?;
@@ -1188,6 +1195,7 @@ impl ClimateStartParams {
             ("air_accuracy", json!(args.air_accuracy)),
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
+            ("wind_mode", json!(args.wind_mode)),
         ]
     }
 
@@ -1232,6 +1240,8 @@ pub struct ClimateScheduleArgs {
     pub air_conditioning_mode: i64,
     /// Fan level, `>= 0`.
     pub wind_level: Option<i64>,
+    /// Airflow direction, `>= 0`. Not sent when `None`.
+    pub wind_mode: Option<i64>,
     /// Not sent for schedules (only immediate mode sends `airSet`).
     pub air_set: Option<String>,
     /// Schedule booking ID (required for modify/remove), `>= 1`.
@@ -1240,8 +1250,6 @@ pub struct ClimateScheduleArgs {
     pub booking_time: Option<i64>,
     /// A/C switch (0=off, 1=on). Usually 0 for schedule creation.
     pub ac_switch: i64,
-    /// Fan mode (only included on create), `>= 0`.
-    pub wind_mode: Option<i64>,
 }
 
 impl Default for ClimateScheduleArgs {
@@ -1256,11 +1264,11 @@ impl Default for ClimateScheduleArgs {
             air_accuracy: 1,
             air_conditioning_mode: 1,
             wind_level: None,
+            wind_mode: None,
             air_set: None,
             booking_id: None,
             booking_time: None,
             ac_switch: 0,
-            wind_mode: None,
         }
     }
 }
@@ -1301,6 +1309,9 @@ impl ClimateScheduleParams {
         if let Some(wind_level) = args.wind_level {
             check_bounds("wind_level", wind_level, Some(0), None, &mut failures);
         }
+        if let Some(wind_mode) = args.wind_mode {
+            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
+        }
         if let Some(booking_id) = args.booking_id {
             check_bounds("booking_id", booking_id, Some(1), None, &mut failures);
         }
@@ -1308,9 +1319,6 @@ impl ClimateScheduleParams {
             check_bounds("booking_time", booking_time, Some(1), None, &mut failures);
         }
         check_bounds("ac_switch", args.ac_switch, Some(0), Some(1), &mut failures);
-        if let Some(wind_mode) = args.wind_mode {
-            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
-        }
         failures.finish()?;
         check_temps(
             [args.temperature, args.copilot_temperature],
@@ -1332,11 +1340,11 @@ impl ClimateScheduleParams {
             air_accuracy: reader.get("air_accuracy", 1, bounded(Some(0), None)),
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
+            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
             air_set: reader.opt("air_set", stripped),
             booking_id: reader.opt("booking_id", bounded(Some(1), None)),
             booking_time: reader.opt("booking_time", bounded(Some(1), None)),
             ac_switch: reader.get("ac_switch", 0, bounded(Some(0), Some(1))),
-            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
         };
         reader.finish()?;
         Self::new(args)
@@ -1362,10 +1370,10 @@ impl ClimateScheduleParams {
             ("air_accuracy", json!(args.air_accuracy)),
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
+            ("wind_mode", json!(args.wind_mode)),
             ("booking_id", json!(args.booking_id)),
             ("booking_time", json!(args.booking_time)),
             ("ac_switch", json!(args.ac_switch)),
-            ("wind_mode", json!(args.wind_mode)),
         ]
     }
 
@@ -1993,6 +2001,10 @@ mod tests {
             },
             ClimateStartArgs {
                 wind_level: Some(-1),
+                ..Default::default()
+            },
+            ClimateStartArgs {
+                wind_mode: Some(-1),
                 ..Default::default()
             },
             ClimateStartArgs {

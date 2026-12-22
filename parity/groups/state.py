@@ -531,12 +531,17 @@ def _upstream_validators() -> Iterator[tuple[str, dict[str, Any]]]:
         yield _pair(rt, {name: old}, {name: 0})
         yield _pair(rt, None, {name: 0})
         yield _pair(rt, {name: old}, {name: new})
-    # Door locks: missing is not kept, UNAVAILABLE keeps, first payload drops, a real state replaces.
+    # Door locks: missing is not kept, UNAVAILABLE clears (pyBYD #121), first payload drops, a real state replaces.
     for name in LOCKS:
+        yield _pair(rt, {name: int(LockState.UNLOCKED)}, {name: int(LockState.UNAVAILABLE)})
+        yield _pair(rt, {name: int(LockState.UNLOCKED)}, {name: int(LockState.LOCKED)})
         yield _pair(rt, {name: int(LockState.LOCKED)}, {})
         yield _pair(rt, {name: int(LockState.LOCKED)}, {name: int(LockState.UNAVAILABLE)})
         yield _pair(rt, None, {name: int(LockState.UNAVAILABLE)})
         yield _pair(rt, {name: int(LockState.LOCKED)}, {name: int(LockState.UNLOCKED)})
+    # A parked car's push: all four locks 0 after a real UNLOCKED reading.
+    locks = ("leftFrontDoorLock", "rightFrontDoorLock", "leftRearDoorLock", "rightRearDoorLock")
+    yield _pair(rt, dict.fromkeys(locks, 1), {**dict.fromkeys(locks, 0), "onlineState": 1, "time": 1700000000})
     # Preserve-when-none.
     for name, old, new in PRESERVED:
         yield _pair(rt, {name: old}, {name: "--"})
@@ -679,6 +684,9 @@ def _engine_cases() -> Iterator[tuple[str, dict[str, Any]]]:
                    realtime_op({**MQTT_PUSH, **{k: 1 for k in ("leftFrontDoorLock", "rightFrontDoorLock",
                                                                "leftRearDoorLock", "rightRearDoorLock")}},
                                "mqtt", HYBRID), READ])
+    # tests/test_mqtt_status_push.py (pyBYD #121): a push of placeholder locks clears them, the rest is kept.
+    yield _engine([realtime_op({"leftFrontDoorLock": 1, "rightFrontDoorLock": 1, "elecPercent": 75}, "http"),
+                   status_push_op({"doorStatusDto": {"leftFrontDoorLock": 0, "rightFrontDoorLock": 0}}), READ])
     # A bool projected onto a plain int field is dumped as 0 or 1, onto an enum field as it is
     # (air_run_state is an int since pyBYD #94, repair_mode_switch an int or a string since #96).
     for value in (True, False, 1.0, "x", None):
@@ -999,7 +1007,7 @@ def random_hvac(rng: random.Random) -> dict[str, Any]:
     _mutate(rng, payload, ["tempInCar", "tempOutCar", "pm"],
             [0, 0.0, -0.0, "0", None, "--", -129, 21.5, 14, 3, "NAN", -1, 0.5])
     _mutate(rng, payload, ["status", "acSwitch", "mainSeatHeatState", "stearingWheelHeatState", "windPosition",
-                           "mainSettingTemp", "mainSettingTempNew"], _ODD_VALUES + [21.0, 24])
+                           "airConditioningMode", "windMode", "mainSettingTemp", "mainSettingTempNew"], _ODD_VALUES + [21.0, 24])
     return payload if json_safe(payload) else {}
 
 

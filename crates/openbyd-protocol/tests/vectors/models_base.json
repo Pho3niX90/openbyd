@@ -1,4 +1,4 @@
-{"group": "models_base", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
+{"group": "models_base", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"models.base.BydBaseModel","args":{"raw":{"vin":"TESTVIN0000000001","soc":80},"context":null},"ok":{"dump":{"raw":{"vin":"TESTVIN0000000001","soc":80}},"properties":{}}},
 {"call":"models.base.BydBaseModel","args":{"raw":{},"context":{"energy_type":1}},"ok":{"dump":{"raw":{}},"properties":{}}},
 {"call":"models.base.BydBaseModel","args":{"raw":null,"context":null},"error":"ValidationError"},
@@ -676,6 +676,7 @@
 {"call":"models.base.to_camel","args":{"name":"rr_third_ventilation_state"},"ok":"rrThirdVentilationState"},
 {"call":"models.base.to_camel","args":{"name":"scheduled_departure"},"ok":"scheduledDeparture"},
 {"call":"models.base.to_camel","args":{"name":"self_graph"},"ok":"selfGraph"},
+{"call":"models.base.to_camel","args":{"name":"sentry"},"ok":"sentry"},
 {"call":"models.base.to_camel","args":{"name":"sentry_status"},"ok":"sentryStatus"},
 {"call":"models.base.to_camel","args":{"name":"sign_token"},"ok":"signToken"},
 {"call":"models.base.to_camel","args":{"name":"skylight"},"ok":"skylight"},

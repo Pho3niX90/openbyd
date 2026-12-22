@@ -1,4 +1,4 @@
-{"group": "models_push_notification", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
+{"group": "models_push_notification", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"models.push_notification.PushSwitch","args":{"raw":{"type":701,"state":1},"context":null},"ok":{"dump":{"raw":{"type":701,"state":1},"type":701,"state":1},"properties":{}}},
 {"call":"models.push_notification.PushSwitch","args":{"raw":{"type":"1","state":"0"},"context":null},"ok":{"dump":{"raw":{"type":"1","state":"0"},"type":1,"state":0},"properties":{}}},
 {"call":"models.push_notification.PushSwitch","args":{"raw":{"type":5,"state":"--"},"context":null},"ok":{"dump":{"raw":{"type":5,"state":"--"},"type":5,"state":null},"properties":{}}},

@@ -1,4 +1,4 @@
-{"group": "api_gps", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
+{"group": "api_gps", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"api.gps.is_gps_info_ready","args":{"gps_info":{}},"ok":false},
 {"call":"api.gps.is_gps_info_ready","args":{"gps_info":{"requestSerial":"S"}},"ok":false},
 {"call":"api.gps.is_gps_info_ready","args":{"gps_info":{"requestSerial":null}},"ok":false},

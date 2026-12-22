@@ -153,7 +153,7 @@ def recorded():
     for energy in [*enum_values(EnergyType), "3", 3]:
         if json_safe(energy):
             yield call, {"raw": _vehicle(energyType=energy), "context": None}
-    for info in [{"a": 1, "b": "2", "c": True}, {"a": "x"}, {"a": None}, {"a": 1.0}, {"a": 1.5}, {"a": 2**53}, {"a": "9007199254740993"}]:
+    for info in [{"a": 1, "b": "2", "c": True}, {"a": "x"}, {"a": None}, {"a": 1.0}, {"a": 1.5}, {"a": 2**53}, {"a": "9007199254740993"}, {"openWindowLearnInfo": 1, "musics": "[]"}]:
         yield call, {"raw": _vehicle(vehicleFunLearnInfo=info), "context": None}
     for ranges in [[{"code": 1}], [{"childList": [{"childList": [{"name": 5}]}]}], [{"children": "x"}],
                    [{"children": [], "childList": [{"code": "a"}]}], [None], ["x"], [{"raw": 1}]]:

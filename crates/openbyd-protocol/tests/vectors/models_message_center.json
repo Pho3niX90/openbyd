@@ -1,4 +1,4 @@
-{"group": "models_message_center", "upstream_commit": "2a008a59ed2f91c155d18b565eaa971fa181ea59", "cases": [
+{"group": "models_message_center", "upstream_commit": "4f246126c00af732e62e40545a30f2e119798742", "cases": [
 {"call":"models.message_center.NotificationCategory","args":{"value":1},"ok":{"name":"VEHICLE","value":1}},
 {"call":"models.message_center.NotificationCategory","args":{"value":2},"ok":{"name":"SYSTEM","value":2}},
 {"call":"models.message_center.NotificationCategory","args":{"value":0},"error":"ValueError"},

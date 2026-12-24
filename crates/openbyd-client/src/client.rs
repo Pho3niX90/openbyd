@@ -1562,10 +1562,39 @@ impl<E: ClientEnv> BydClient<E> {
     /// Realtime data: triggers a refresh, waits for the MQTT `vehicleInfo`
     /// push, and polls over HTTP if it does not come (pyBYD's
     /// `get_vehicle_realtime`).
+    ///
+    /// A car that only answers with a placeholder (asleep or offline, every
+    /// reading zero) fails with `BydDataUnavailableError` (code
+    /// `"not_ready"`). [`Self::get_vehicle_realtime_or_placeholder`] returns
+    /// that reply instead.
     pub async fn get_vehicle_realtime(
         &self,
         vin: &str,
         settings: PollSettings,
+    ) -> Result<VehicleRealtimeData, Error> {
+        self.read_vehicle_realtime(vin, settings, true).await
+    }
+
+    /// [`Self::get_vehicle_realtime`] for a caller that wants to know why
+    /// there are no readings (openbyd's addition): a car that only answers
+    /// with a placeholder gives that last reply, whose `online_state` and
+    /// `raw` say whether BYD calls it offline.
+    ///
+    /// Its zeros are not readings. Check
+    /// [`VehicleRealtimeData::is_ready_raw`] on `raw` before using any.
+    pub async fn get_vehicle_realtime_or_placeholder(
+        &self,
+        vin: &str,
+        settings: PollSettings,
+    ) -> Result<VehicleRealtimeData, Error> {
+        self.read_vehicle_realtime(vin, settings, false).await
+    }
+
+    async fn read_vehicle_realtime(
+        &self,
+        vin: &str,
+        settings: PollSettings,
+        require_ready: bool,
     ) -> Result<VehicleRealtimeData, Error> {
         let energy_type = self.energy_type_for(vin).await?;
         let context = json!({"energy_type": {"EnergyType": energy_type.value()}});
@@ -1589,7 +1618,7 @@ impl<E: ClientEnv> BydClient<E> {
                         dispatched: None,
                         // A sleeping car answers onlineState=1 with time=0 and every
                         // field zeroed; surfacing that reads as 0% SoC (pyBYD#20).
-                        require_ready: true,
+                        require_ready,
                     })
                     .await?;
                 VehicleRealtimeData::parse_owned(raw, &context)
@@ -2173,6 +2202,46 @@ mod tests {
             .iter()
             .filter(|step| step["post"] == LOGIN_ENDPOINT)
             .count()
+    }
+
+    #[test]
+    fn a_placeholder_realtime_reply_is_an_error_unless_asked_for() {
+        for online_state in [1, 2] {
+            let placeholder = json!({
+                "onlineState": online_state, "time": 0, "elecPercent": 0,
+                "enduranceMileage": 0, "leftFrontTirepressure": 0, "requestSerial": "R",
+            });
+            let settings = PollSettings {
+                poll_attempts: 2,
+                ..PollSettings::default()
+            };
+            let asleep = || {
+                let replies = (0..3).map(|_| sealed(placeholder.clone())).collect();
+                let client = scripted(replies, ClientOptions::default());
+                block_on(client.import_session(tokens(None))).unwrap();
+                client
+                    .seed_vehicle_metadata(VIN, EnergyType::Ev, None)
+                    .unwrap();
+                client
+            };
+
+            let client = asleep();
+            let error = block_on(client.get_vehicle_realtime(VIN, settings))
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::BydDataUnavailableError);
+            assert_eq!(error.code(), "not_ready");
+
+            // The same requests, and the reply itself.
+            let asked = asleep();
+            let reply = block_on(asked.get_vehicle_realtime_or_placeholder(VIN, settings))
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.raw.get("onlineState"), Some(&json!(online_state)));
+            assert!(!VehicleRealtimeData::is_ready_raw(&Value::Object(reply.raw)).unwrap());
+            assert_eq!(asked.env().steps(), client.env().steps());
+            assert_eq!(asked.env().unused_replies(), 0);
+        }
     }
 
     #[test]

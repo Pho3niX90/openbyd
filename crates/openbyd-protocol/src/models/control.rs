@@ -1350,10 +1350,10 @@ impl ClimateScheduleParams {
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
             wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
+            ac_switch: reader.get("ac_switch", 0, bounded(Some(0), Some(1))),
             air_set: reader.opt("air_set", stripped),
             booking_id: reader.opt("booking_id", bounded(Some(1), None)),
             booking_time: reader.opt("booking_time", bounded(Some(1), None)),
-            ac_switch: reader.get("ac_switch", 0, bounded(Some(0), Some(1))),
         };
         reader.finish()?;
         Self::new(args)
@@ -1380,9 +1380,9 @@ impl ClimateScheduleParams {
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
             ("wind_mode", json!(args.wind_mode)),
+            ("ac_switch", json!(args.ac_switch)),
             ("booking_id", json!(args.booking_id)),
             ("booking_time", json!(args.booking_time)),
-            ("ac_switch", json!(args.ac_switch)),
         ]
     }
 
@@ -2075,6 +2075,19 @@ mod tests {
                 ..Default::default()
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn schedules_keep_the_inherited_field_order() {
+        // `ac_switch` is overridden, not added, so pydantic leaves it where
+        // `ClimateStartParams` declares it.
+        let schedule = ClimateScheduleParams::new(ClimateScheduleArgs::default()).unwrap();
+        let dump = schedule.model_dump();
+        let keys: Vec<&str> = dump.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys[8..],
+            ["wind_mode", "ac_switch", "booking_id", "booking_time"]
         );
     }
 

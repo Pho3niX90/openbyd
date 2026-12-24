@@ -253,6 +253,12 @@ pub fn climate_start_args(args: &Args<'_>) -> Result<ClimateStart, ParityError> 
         duration: optional_int(args, "duration")?.unwrap_or(defaults.duration),
         cycle_mode: optional_int(args, "cycle_mode")?,
         fan_level: optional_int(args, "fan_level")?,
+        wind_mode: optional_int(args, "wind_mode")?,
+        compressor: match args.value("compressor") {
+            Value::Null => None,
+            Value::Bool(on) => Some(*on),
+            _ => return Err(ParityError::bad_arguments("compressor must be a bool")),
+        },
     })
 }
 

@@ -45,7 +45,7 @@ use openbyd_protocol::models::vehicle::Vehicle;
 use openbyd_protocol::state::{
     DEFAULT_PROJECTION_TTL, StateChangedCallback, VehicleSnapshot, VehicleStateEngine,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 pub use backend::CarBackend;
@@ -320,16 +320,12 @@ impl<B: CarBackend> BydCar<B> {
         // latest config does not see, so the command gate is asked (#20);
         // only when the flag is set, as pyBYD's `and` does.
         let open_windows = capabilities.open_windows.unwrap_or(false) && {
-            let learn_info: Map<String, Value> = vehicle
-                .vehicle_fun_learn_info
-                .iter()
-                .map(|(key, value)| (key.clone(), json!(value)))
-                .collect();
+            let learn_info = vehicle.learn_info();
             evaluate_command_gate(
                 RemoteCommand::OpenWindows,
                 &capabilities,
                 None,
-                (!learn_info.is_empty()).then_some(&learn_info),
+                learn_info.as_ref(),
                 GuestScope::new(vehicle.is_shared(), guest_permissions.as_ref()),
             )
             .map_err(openbyd_protocol::capabilities::validation_error)?

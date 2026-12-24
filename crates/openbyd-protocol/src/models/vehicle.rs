@@ -15,6 +15,7 @@ use crate::pyjson;
 pub use super::base::PyEnum;
 #[allow(unused_imports)]
 pub(crate) use super::base::{enum_call, py_equals_int, py_truthy};
+use super::control::{PyIntOf, python_int_text};
 
 // ---------------------------------------------------------------------------
 // EnergyType
@@ -278,6 +279,17 @@ impl Vehicle {
         self.vehicle_fun_learn_info.get("otaUpgrade") == Some(&1)
     }
 
+    /// `vehicle_fun_learn_info` as the JSON object the command gates take,
+    /// `None` when the car reports none.
+    pub fn learn_info(&self) -> Option<Map<String, Value>> {
+        let info: Map<String, Value> = self
+            .vehicle_fun_learn_info
+            .iter()
+            .map(|(key, value)| (key.clone(), json!(value)))
+            .collect();
+        (!info.is_empty()).then_some(info)
+    }
+
     /// `_fill_missing_pics`: fills empty picture URLs from the nested `cfPic` dict in `raw`.
     fn fill_missing_pics(&mut self) {
         if !self.pic_main_url.is_empty() && !self.pic_set_url.is_empty() {
@@ -395,21 +407,28 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
     })
 }
 
-/// Parses `vehicleFunLearnInfo` keeping integer flags and ignoring non-integer
-/// entries BYD may send (such as `"musics": "[]"`).
+/// pyBYD's `_is_flag`: whether the value is an integer or text Python's `int()` reads.
+///
+/// A float is neither: pyBYD tries `int(str(value))`, and `int("1.0")` fails.
+fn is_flag(value: &Value) -> bool {
+    match value {
+        Value::Bool(_) => true,
+        Value::Number(number) => !number.is_f64(),
+        Value::String(text) => matches!(python_int_text(text), PyIntOf::Int(_) | PyIntOf::Big),
+        _ => false,
+    }
+}
+
+/// Parses `vehicleFunLearnInfo`, dropping the non-flags BYD mixes in (such as
+/// `"musics": "[]"`): one of those must not fail the whole vehicle.
 fn parse_fun_learn_info(value: &Value) -> Result<IndexMap<String, i64>, ValidationError> {
     let Value::Object(entries) = value else {
         return Err(ValidationError::new("dict_type"));
     };
     let mut out = IndexMap::new();
-    for (key, element) in entries {
-        match coerce::int(element) {
-            Ok(int) => {
-                out.insert(key.clone(), int);
-            }
-            Err(err) if err.is_validation() => continue,
-            Err(err) => return Err(err.at(key.clone())),
-        }
+    for (key, element) in entries.iter().filter(|(_, element)| is_flag(element)) {
+        let flag = coerce::int(element).map_err(|error| error.at(key.clone()))?;
+        out.insert(key.clone(), flag);
     }
     Ok(out)
 }
@@ -473,5 +492,12 @@ mod tests {
         let with_non_int = parse(json!({"vehicleFunLearnInfo": {"otaUpgrade": 1, "musics": "[]"}}));
         assert!(with_non_int.ota_upgrade_supported());
         assert!(!with_non_int.vehicle_fun_learn_info.contains_key("musics"));
+        assert_eq!(
+            with_non_int.learn_info(),
+            json!({"otaUpgrade": 1}).as_object().cloned()
+        );
+        let floats = parse(json!({"vehicleFunLearnInfo": {"otaUpgrade": 1.0}}));
+        assert!(!floats.ota_upgrade_supported());
+        assert_eq!(floats.learn_info(), None);
     }
 }

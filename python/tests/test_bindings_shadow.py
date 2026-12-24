@@ -189,6 +189,24 @@ def test_capabilities_are_compared_the_way_pybyd_builds_them():
         assert shadow.compare(model) == [], model.source
 
 
+def test_the_trunk_learned_from_learn_info_is_not_a_difference():
+    # pyBYD's client passes the learn info, which the dump does not keep.
+    from pybyd.models.latest_config import VehicleCapabilities, VehicleLatestConfig
+
+    def built(function_nos, learn_info):
+        latest = VehicleLatestConfig.model_validate({"cfFixedList": [{"functionNo": no} for no in function_nos]})
+        return VehicleCapabilities.from_latest_config("TESTVIN0000000001", latest, learn_info=learn_info)
+
+    learned = built(["1005", "10020003"], {"trunkLearnInfo": 1})
+    assert learned.open_trunk and learned.close_trunk
+    assert shadow.compare(learned) == []
+    assert shadow.compare(built(["1005", "10020003"], None)) == []
+    # A car that lists one command has no fallback, so there the flags are compared.
+    listed = built(["10020003", "1020"], {"trunkLearnInfo": 1})
+    dump = {**listed.model_dump(mode="json"), "close_trunk": True}
+    assert shadow.compare(_named("VehicleCapabilities", raw=listed.raw, dump=dump)) == ["close_trunk"]
+
+
 def test_a_changed_capability_is_reported():
     from pybyd.models.latest_config import VehicleCapabilities, VehicleLatestConfig
 

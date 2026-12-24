@@ -85,6 +85,12 @@ fn climate_start(args: &Map<String, Value>) -> PyResult<ClimateStart> {
         duration: optional_int(args, "duration")?.unwrap_or(defaults.duration),
         cycle_mode: optional_int(args, "cycle_mode")?,
         fan_level: optional_int(args, "fan_level")?,
+        wind_mode: optional_int(args, "wind_mode")?,
+        compressor: match args.get("compressor") {
+            None | Some(Value::Null) => None,
+            Some(Value::Bool(on)) => Some(*on),
+            Some(_) => return Err(PyTypeError::new_err("compressor must be a bool")),
+        },
     })
 }
 

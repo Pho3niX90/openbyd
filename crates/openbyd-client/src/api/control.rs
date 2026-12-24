@@ -309,8 +309,10 @@ pub async fn fetch_control_endpoint<E: Env>(
         control_params,
         command_pwd,
         request_serial,
-        // The dedicated battery-heat endpoints are sent without a PIN.
-        !endpoint.starts_with("/control/remoteControlBatteryHeat"),
+        // Battery heat sends the PIN only when one is set: some cars' app
+        // sends none, and a guest with a PIN is refused without it.
+        !endpoint.starts_with("/control/remoteControlBatteryHeat")
+            || command_pwd.is_some_and(|pwd| !pwd.is_empty()),
     );
     let mut result = if REMOTE_CONTROL_ENDPOINTS.contains(&endpoint) {
         let codes = ErrorCodes {

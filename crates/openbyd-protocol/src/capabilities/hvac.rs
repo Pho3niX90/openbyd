@@ -26,6 +26,11 @@ const MANUAL_MODE: i64 = 2;
 /// `HvacWindMode.FACE` and `.FACE_FOOT`.
 const FACE_VENTS: i64 = 1;
 const FACE_FOOT_VENTS: i64 = 2;
+/// `AcSwitch.OFF` and `.ON`.
+const AC_OFF: i64 = 1;
+const AC_ON: i64 = 2;
+/// Manual mode needs a fan level: without one the fan stays at its lowest.
+const MANUAL_FAN_LEVEL: i64 = 3;
 
 /// The fields of an HVAC status that `HvacCapability.start` reads.
 ///
@@ -46,6 +51,8 @@ pub struct HvacReading {
     pub air_conditioning_mode: Option<i64>,
     /// `wind_mode` (`HvacWindMode`).
     pub wind_mode: Option<i64>,
+    /// `ac_switch` (`AcSwitch`).
+    pub ac_switch: Option<i64>,
 }
 
 impl HvacReading {
@@ -58,6 +65,7 @@ impl HvacReading {
             wind_position: status.wind_position.map(IntEnum::value),
             air_conditioning_mode: status.air_conditioning_mode.map(IntEnum::value),
             wind_mode: status.wind_mode.map(IntEnum::value),
+            ac_switch: status.ac_switch.map(IntEnum::value),
         }
     }
 
@@ -75,7 +83,17 @@ impl HvacReading {
         apply("wind_position", &mut reading.wind_position);
         apply("air_conditioning_mode", &mut reading.air_conditioning_mode);
         apply("wind_mode", &mut reading.wind_mode);
+        apply("ac_switch", &mut reading.ac_switch);
         reading
+    }
+
+    /// `HvacStatus.is_compressor_on`: `None` when the setting is not reported.
+    fn compressor(&self) -> Option<bool> {
+        match self.ac_switch {
+            Some(AC_ON) => Some(true),
+            Some(AC_OFF) => Some(false),
+            _ => None,
+        }
     }
 }
 
@@ -94,6 +112,15 @@ pub struct ClimateStart {
     /// in auto; air then goes to face and feet, unless a running manual
     /// session already uses other vents.
     pub fan_level: Option<i64>,
+    /// Vents to use, 1-5 (see [`crate::models::hvac::HvacWindMode`]). Sent in
+    /// manual mode. `None` keeps the vents of a running manual session.
+    /// Only confirmed on a Dolphin Surf.
+    pub wind_mode: Option<i64>,
+    /// `Some(false)` runs the fan only, sent in manual mode; `Some(true)`
+    /// turns the A/C back on. `None` keeps the setting of a running manual
+    /// session, otherwise the car turns it on. Only confirmed on a Dolphin
+    /// Surf.
+    pub compressor: Option<bool>,
 }
 
 impl Default for ClimateStart {
@@ -103,6 +130,8 @@ impl Default for ClimateStart {
             duration: 20,
             cycle_mode: None,
             fan_level: None,
+            wind_mode: None,
+            compressor: None,
         }
     }
 }
@@ -150,7 +179,7 @@ impl HvacCapability {
     }
 
     /// The checks `start` makes before it reads any state: availability, the
-    /// fan level, and the duration. Returns the duration's `time_span` code.
+    /// fan level, the vents, and the duration. Returns the duration's `time_span` code.
     pub fn check_start(&self, start: &ClimateStart) -> Result<i64, Error> {
         self.ensure_available()?;
         if let Some(fan_level) = start.fan_level
@@ -159,6 +188,14 @@ impl HvacCapability {
             return Err(Error::new(
                 ErrorKind::ValueError,
                 format!("fan_level must be 1-7, got {fan_level}"),
+            ));
+        }
+        if let Some(wind_mode) = start.wind_mode
+            && !(1..=5).contains(&wind_mode)
+        {
+            return Err(Error::new(
+                ErrorKind::ValueError,
+                format!("wind_mode must be 1-5, got {wind_mode}"),
             ));
         }
         minutes_to_time_span(start.duration)
@@ -173,8 +210,11 @@ impl HvacCapability {
     /// keep the session's own, and a change of the setpoint alone is sent as
     /// a setpoint adjustment (`airSet` `"14"`), which keeps the session and
     /// its auto-off timer. A fan level is sent in manual mode with a wind
-    /// mode, and a running manual session stays manual. Projects HVAC status
-    /// `ON`, the setpoint, the fan level and, when manual, the mode and vents.
+    /// mode, and a running manual session stays manual, with its compressor
+    /// setting. Asking for vents or for the fan only needs manual mode too,
+    /// at fan level 3 when no level is given or reported. Projects HVAC
+    /// status `ON`, the setpoint, the air source, the fan level, when manual
+    /// the mode and vents, and the compressor when asked for.
     pub fn start(
         &self,
         start: &ClimateStart,
@@ -184,8 +224,10 @@ impl HvacCapability {
         let mut cycle_mode = start.cycle_mode;
         let mut fan_level = start.fan_level;
         let mut air_set = None;
-        let mut manual = fan_level.is_some();
-        let mut wind_mode = FACE_FOOT_VENTS;
+        let needs_manual = start.wind_mode.is_some() || start.compressor == Some(false);
+        let mut manual = fan_level.is_some() || needs_manual;
+        let mut vents = start.wind_mode.unwrap_or(FACE_FOOT_VENTS);
+        let mut ac_switch = start.compressor.map(|on| if on { AC_ON } else { AC_OFF });
         if let Some(hvac) = hvac
             && hvac.status == Some(HVAC_ON)
         {
@@ -195,7 +237,11 @@ impl HvacCapability {
             let current_fan = hvac.wind_position.filter(|fan| (1..=7).contains(fan));
             let keeps =
                 |asked: Option<i64>, current: Option<i64>| asked.is_none() || asked == current;
-            if keeps(cycle_mode, current_cycle) && keeps(fan_level, current_fan) {
+            if keeps(cycle_mode, current_cycle)
+                && keeps(fan_level, current_fan)
+                && keeps(start.wind_mode, hvac.wind_mode)
+                && (start.compressor.is_none() || start.compressor == hvac.compressor())
+            {
                 air_set = Some("14".to_owned());
             }
             // A restart must not drop a manual session back to auto. The car
@@ -203,23 +249,37 @@ impl HvacCapability {
             // session's are kept.
             if hvac.air_conditioning_mode == Some(MANUAL_MODE) {
                 manual = true;
-                if let Some(vents) = hvac.wind_mode.filter(|vents| *vents >= FACE_VENTS) {
-                    wind_mode = vents;
+                if start.wind_mode.is_none()
+                    && let Some(current) = hvac.wind_mode.filter(|vents| *vents >= FACE_VENTS)
+                {
+                    vents = current;
+                }
+                // A new start without `acSwitch` turns the compressor on.
+                if start.compressor.is_none() && hvac.compressor() == Some(false) {
+                    ac_switch = Some(AC_OFF);
                 }
             }
             cycle_mode = cycle_mode.or(current_cycle);
             fan_level = fan_level.or(current_fan);
         }
+        let cycle_mode = cycle_mode.unwrap_or(INTERNAL_AIR);
+        if needs_manual {
+            fan_level = fan_level.or(Some(MANUAL_FAN_LEVEL));
+        }
         // Manual mode without a level would leave the fan at its lowest.
         let manual = manual && fan_level.is_some();
+        if !manual {
+            ac_switch = ac_switch.filter(|switch| *switch != AC_OFF);
+        }
         let params = ClimateStartParams::new(ClimateStartArgs {
             temperature: Some(start.temperature),
             time_span: Some(time_span),
             temp_offset: Self::temp_offset(hvac),
-            cycle_mode: cycle_mode.unwrap_or(INTERNAL_AIR),
+            cycle_mode,
             wind_level: fan_level,
             air_conditioning_mode: if manual { MANUAL_MODE } else { AUTO_MODE },
-            wind_mode: manual.then_some(wind_mode),
+            wind_mode: manual.then_some(vents),
+            ac_switch,
             air_set,
             ..ClimateStartArgs::default()
         })
@@ -228,6 +288,13 @@ impl HvacCapability {
             ProjectionSpec::new("hvac", "status", json!(HVAC_ON)),
             ProjectionSpec::new("hvac", "main_setting_temp_new", json!(start.temperature)),
         ];
+        if [EXTERNAL_AIR, INTERNAL_AIR].contains(&cycle_mode) {
+            specs.push(ProjectionSpec::new(
+                "hvac",
+                "cycle_choice",
+                json!(cycle_mode),
+            ));
+        }
         if let Some(fan_level) = fan_level {
             specs.push(ProjectionSpec::new(
                 "hvac",
@@ -241,7 +308,11 @@ impl HvacCapability {
                 "air_conditioning_mode",
                 json!(MANUAL_MODE),
             ));
-            specs.push(ProjectionSpec::new("hvac", "wind_mode", json!(wind_mode)));
+            specs.push(ProjectionSpec::new("hvac", "wind_mode", json!(vents)));
+        }
+        if let Some(on) = start.compressor {
+            let switch = if on { AC_ON } else { AC_OFF };
+            specs.push(ProjectionSpec::new("hvac", "ac_switch", json!(switch)));
         }
         Ok(CommandPlan {
             specs,

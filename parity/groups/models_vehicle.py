@@ -155,6 +155,12 @@ def recorded():
             yield call, {"raw": _vehicle(energyType=energy), "context": None}
     for info in [{"a": 1, "b": "2", "c": True}, {"a": "x"}, {"a": None}, {"a": 1.0}, {"a": 1.5}, {"a": 2**53}, {"a": "9007199254740993"}, {"openWindowLearnInfo": 1, "musics": "[]"}]:
         yield call, {"raw": _vehicle(vehicleFunLearnInfo=info), "context": None}
+    # What int(str(value)) reads, against what pydantic then takes.
+    for flag in ["1.0", " 7 ", "+3", "-1", "1_000", "1__0", "_1", "", "--", "\u0661", "\u00a05", "0x1", "1e3", "12a",
+                 1e22, -0.0, False, [], [1], {}, {"b": 1}]:
+        yield call, {"raw": _vehicle(vehicleFunLearnInfo={"a": flag, "b": 1}), "context": None}
+    for info in [None, "x", [], [["a", 1]], 5]:
+        yield call, {"raw": _vehicle(vehicleFunLearnInfo=info), "context": None}
     for ranges in [[{"code": 1}], [{"childList": [{"childList": [{"name": 5}]}]}], [{"children": "x"}],
                    [{"children": [], "childList": [{"code": "a"}]}], [None], ["x"], [{"raw": 1}]]:
         yield call, {"raw": _vehicle(rangeDetailList=ranges), "context": None}

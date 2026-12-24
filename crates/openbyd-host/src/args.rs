@@ -52,6 +52,11 @@ impl Args {
             .map_or(Ok(default), |value| as_bool(key, value))
     }
 
+    /// An optional boolean.
+    pub fn opt_bool(&self, key: &str) -> Result<Option<bool>, HostError> {
+        self.get(key).map(|value| as_bool(key, value)).transpose()
+    }
+
     /// A required integer.
     pub fn int(&self, key: &str) -> Result<i64, HostError> {
         as_int(key, self.required(key)?)

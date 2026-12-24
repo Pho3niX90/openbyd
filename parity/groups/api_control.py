@@ -375,6 +375,13 @@ def recorded():
                 guest_vins=OWNER, replies=[ok({"requestSerial": "S"})], endpoint=TRIGGER, vin=VIN,
                 command="OPENAIR", control_params=params, command_pwd=pwd,
             )
+    # Battery heat sends the PIN only when one is set (pyBYD #130).
+    for endpoint in [HEAT_TRIGGER, HEAT_RESULT]:
+        for pwd in [None, "", PIN]:
+            yield "api.control._fetch_control_endpoint", scenario(
+                guest_vins=GUEST, replies=[ok({"requestSerial": "S"})], endpoint=endpoint, vin=VIN,
+                command="BATTERYHEAT", control_params=HEAT_DEDICATED, command_pwd=pwd,
+            )
     for script in vehicle_scripts(TRIGGER, ok({"requestSerial": "S9"})):
         yield "api.control._fetch_control_endpoint", scenario(**script, endpoint=TRIGGER, vin=VIN, command="LOCKDOOR")
 

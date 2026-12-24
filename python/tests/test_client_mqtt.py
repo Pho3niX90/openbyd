@@ -244,6 +244,8 @@ def test_every_car_command_reaches_the_client(world) -> None:
                 ("lock", car.lock.lock()),
                 ("unlock", car.lock.unlock()),
                 ("hvac.start", car.hvac.start(temperature=22, duration=10)),
+                ("hvac.start vents", car.hvac.start(wind_mode=5)),
+                ("hvac.start fan only", car.hvac.start(compressor=False)),
                 ("hvac.stop", car.hvac.stop()),
                 ("hvac.schedule", car.hvac.schedule(booking_id=1, booking_time=1700000000)),
                 ("seat.heat", car.seat.heat(openbyd.SeatPosition.DRIVER, openbyd.SeatLevel.HIGH)),
@@ -267,6 +269,10 @@ def test_every_car_command_reaches_the_client(world) -> None:
                 await car.stop_charging()
             with pytest.raises(TypeError):
                 await car.hvac.schedule({"booking_id": 1}, booking_time=1)
+            with pytest.raises(ValueError):
+                await car.hvac.start(wind_mode=6)
+            with pytest.raises(TypeError):
+                await car.hvac.start(compressor=1)
             with pytest.raises(ValueError):
                 await car.seat.heat("boot", 1)
             with pytest.raises(ValueError):

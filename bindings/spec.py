@@ -810,6 +810,20 @@ def features() -> list[Feature]:
                             "Fan speed 1-7; null keeps a running session's speed. A level is sent in manual A/C "
                             "mode, as some cars ignore it in auto.",
                         ),
+                        option(
+                            "wind_mode",
+                            opt(INT),
+                            None,
+                            "Vents to use, 1-5 (see HvacWindMode); null keeps a running manual session's vents. Sent "
+                            "in manual mode. Only confirmed on a Dolphin Surf.",
+                        ),
+                        option(
+                            "compressor",
+                            opt(BOOL),
+                            None,
+                            "False runs the fan only, sent in manual mode; true turns the A/C back on; null keeps a "
+                            "running manual session's setting. Only confirmed on a Dolphin Surf.",
+                        ),
                     ),
                     options_name="ClimateOptions",
                 ),

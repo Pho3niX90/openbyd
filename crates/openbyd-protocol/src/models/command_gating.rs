@@ -484,6 +484,35 @@ pub fn evaluate_rule(
     CommandGateVerdict::parse(&values, &Value::Null)
 }
 
+/// The trunk command `functionNo`s, open and close.
+const TRUNK_COMMAND_FUNCTION_NOS: [&str; 2] = ["1020", "1021"];
+
+/// Adds the trunk command `functionNo`s for cars that only declare the trunk itself.
+///
+/// A Song Plus DM-i (BR) opens and closes its trunk remotely but lists
+/// neither `1020` nor `1021`, only the `10020003` trunk node and
+/// `trunkLearnInfo: 1`. The node alone is not enough: it is also there for
+/// the read-only trunk state. A car that lists either command is taken at
+/// its word.
+///
+/// Fails only when `trunkLearnInfo` is read and is a non-empty string, list
+/// or dict (pyBYD raises `TypeError` comparing it with 0).
+pub fn with_trunk_fallback<'a>(
+    mut function_nos: BTreeSet<&'a str>,
+    learn_info: Option<&Map<String, Value>>,
+) -> Result<BTreeSet<&'a str>, ValidationError> {
+    let declared = TRUNK_COMMAND_FUNCTION_NOS
+        .iter()
+        .any(|function_no| function_nos.contains(function_no));
+    if !declared
+        && function_nos.contains("10020003")
+        && !learn_info_match(learn_info, &["trunkLearnInfo".to_owned()])?.is_empty()
+    {
+        function_nos.extend(TRUNK_COMMAND_FUNCTION_NOS);
+    }
+    Ok(function_nos)
+}
+
 fn function_no_set(capabilities: &VehicleCapabilities) -> BTreeSet<&str> {
     capabilities
         .function_nos
@@ -498,7 +527,7 @@ pub fn evaluate_all_command_gates(
     learn_info: Option<&Map<String, Value>>,
     guest: GuestScope<'_>,
 ) -> Result<Vec<CommandGateVerdict>, ValidationError> {
-    let function_nos = function_no_set(capabilities);
+    let function_nos = with_trunk_fallback(function_no_set(capabilities), learn_info)?;
     command_gate_rules()
         .iter()
         .map(|rule| evaluate_rule(rule, &function_nos, learn_info, guest))
@@ -524,7 +553,7 @@ pub fn evaluate_command_gate(
     learn_info: Option<&Map<String, Value>>,
     guest: GuestScope<'_>,
 ) -> Result<CommandGateVerdict, ValidationError> {
-    let function_nos = function_no_set(capabilities);
+    let function_nos = with_trunk_fallback(function_no_set(capabilities), learn_info)?;
     let mut command_rules = command_gate_rules()
         .iter()
         .filter(|rule| rule.command == command);
@@ -619,6 +648,20 @@ fn guest_args(args: &Args<'_>) -> Result<(bool, Option<BTreeSet<String>>), Parit
     Ok((is_shared, permissions))
 }
 
+/// The `function_nos` argument: a list of strings.
+fn function_nos_arg<'a>(args: &Args<'a>) -> Result<BTreeSet<&'a str>, ParityError> {
+    let Value::Array(items) = args.value("function_nos") else {
+        return Err(ParityError::bad_arguments("function_nos must be a list"));
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .ok_or_else(|| ParityError::bad_arguments("function_nos must be strings"))
+        })
+        .collect()
+}
+
 fn dump_all(verdicts: Vec<CommandGateVerdict>) -> Value {
     Value::Array(verdicts.iter().map(BydModel::dump).collect())
 }
@@ -658,19 +701,14 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
                 guest,
             )?))
         })(),
+        "models.command_gating.with_trunk_fallback" => (|| {
+            let function_nos = function_nos_arg(&args)?;
+            let learn_info = mapping_arg(&args, "learn_info")?;
+            Ok(json!(with_trunk_fallback(function_nos, learn_info)?))
+        })(),
         "models.command_gating.evaluate_rule" => (|| {
             let rule = CommandGateRule::parse(args.value("rule"), &Value::Null)?;
-            let function_nos: BTreeSet<&str> = match args.value("function_nos") {
-                Value::Array(items) => items
-                    .iter()
-                    .map(|item| {
-                        item.as_str().ok_or_else(|| {
-                            ParityError::bad_arguments("function_nos must be strings")
-                        })
-                    })
-                    .collect::<Result<_, _>>()?,
-                _ => return Err(ParityError::bad_arguments("function_nos must be a list")),
-            };
+            let function_nos = function_nos_arg(&args)?;
             let learn_info = mapping_arg(&args, "learn_info")?;
             let (is_shared, permissions) = guest_args(&args)?;
             let guest = GuestScope::new(is_shared, permissions.as_ref());

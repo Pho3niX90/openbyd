@@ -1348,12 +1348,7 @@ impl<E: ClientEnv> BydClient<E> {
             }
             cached = self.vehicle_metadata(vin);
         }
-        let info: Map<String, Value> = cached?
-            .vehicle_fun_learn_info
-            .iter()
-            .map(|(key, value)| (key.clone(), json!(value)))
-            .collect();
-        (!info.is_empty()).then_some(info)
+        cached?.learn_info()
     }
 
     /// The latest config of each VIN the cloud knows (pyBYD's `get_latest_configs`).
@@ -1396,7 +1391,15 @@ impl<E: ClientEnv> BydClient<E> {
             return cached;
         }
         let capabilities = match self.get_latest_config(vin).await {
-            Ok(latest) => VehicleCapabilities::from_latest_config(vin, &latest),
+            Ok(latest) => {
+                let learn_info = self.vehicle_fun_learn_info_for(vin).await;
+                VehicleCapabilities::from_latest_config_with_learn_info(
+                    vin,
+                    &latest,
+                    learn_info.as_ref(),
+                )
+                .unwrap_or_else(|_| VehicleCapabilities::unknown(vin, "fetch_error"))
+            }
             Err(_) => {
                 log::debug!("Failed to build capabilities");
                 VehicleCapabilities::unknown(vin, "fetch_error")

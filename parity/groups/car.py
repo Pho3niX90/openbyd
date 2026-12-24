@@ -53,7 +53,16 @@ from pybyd._capabilities.seat import SeatLevel, SeatPosition
 
 from parity.car_support import COMMAND_ERRORS, ScriptExhausted, describe, scripted_error
 from parity.framework import ROOT, Group
-from parity.groups.capabilities import HAN_HVAC, MANUAL, REALTIME_SEATS, RUNNING, SEATS_ON, params_json, random_error
+from parity.groups.capabilities import (
+    HAN_HVAC,
+    MANUAL,
+    REALTIME_SEATS,
+    RUNNING,
+    SEATS_ON,
+    START_OPTIONS,
+    params_json,
+    random_error,
+)
 from parity.groups.models_latest_config import LATEST_SAMPLES
 from parity.groups.models_realtime import ENERGY_CONTEXTS, energy, python_context
 from parity.groups.mqtt import STATUS_PUSHES, random_status_push
@@ -300,7 +309,7 @@ async def _call(car: BydCar, target: str, method: str, args: dict[str, Any]) -> 
     elif target in ("steering", "battery"):
         await feature.heat(on=args["on"])
     elif target == "hvac" and method == "start":
-        kwargs: dict[str, Any] = {key: args[key] for key in ("cycle_mode", "fan_level") if key in args}
+        kwargs: dict[str, Any] = {key: args[key] for key in START_OPTIONS if key in args}
         if args.get("temperature") is not None:
             kwargs["temperature"] = float(args["temperature"])
         if args.get("duration") is not None:
@@ -646,6 +655,13 @@ def _projections() -> Iterator[tuple[str, dict[str, Any]]]:
     yield sequence("BydCar", [update("hvac", ok(MANUAL)),
                               call("hvac", "start", {"temperature": 22.0, "fan_level": 7}, err(TIMEOUT)),
                               call("hvac", "start", {"temperature": 22.0, "cycle_mode": 1}, ok()), READ])
+    # tests/test_hvac_live_controls.py: the compressor stays off through a setpoint change and comes back on asking.
+    yield sequence("BydCar", [update("hvac", ok({**MANUAL, "acSwitch": 2})),
+                              call("hvac", "start", {"temperature": 21.0, "compressor": False}, ok()), READ,
+                              call("hvac", "start", {"temperature": 23.0}, ok()), READ,
+                              call("hvac", "start", {"temperature": 23.0, "compressor": True}, ok()), READ,
+                              call("hvac", "start", {"wind_mode": 5}, ok()),
+                              call("hvac", "start", {"cycle_mode": 1}, err(TIMEOUT)), READ])
     yield sequence("BydCar", [update("hvac", ok(HVAC_PLACEHOLDER)), call("battery", "heat", {"on": True}, ok()),
                               update("realtime", ok({"batteryHeatState": 1}, context=EV)),
                               call("battery", "heat", {"on": False}, err(TIMEOUT))])
@@ -826,7 +842,8 @@ def random_op(rng: random.Random) -> dict[str, Any]:
             args = {key: value for key, value in (
                 ("temperature", rng.choice([None, 18.0, 21.0, 22.5, 31.0, 33.0])),
                 ("duration", rng.choice([None, 10, 20, 30, 7])), ("cycle_mode", rng.choice([None, 1, 2])),
-                ("fan_level", rng.choice([None, 1, 4, 7]))) if value is not None or rng.random() < 0.3}
+                ("fan_level", rng.choice([None, 1, 4, 7])), ("wind_mode", rng.choice([None, None, 1, 3, 5])),
+                ("compressor", rng.choice([None, None, True, False]))) if value is not None or rng.random() < 0.3}
         elif target in ("steering", "battery"):
             args = {"on": rng.random() < 0.5}
         replies = [_random_reply(rng, REMOTE_OK)]

@@ -1,6 +1,6 @@
 {
  "version": "0.1.5",
- "pybyd_commit": "d60459f24a4844d495fd46b5390f060efc151e06",
+ "pybyd_commit": "21177afa62d887203966f6e8ffdacd5b345c840a",
  "structs": [
   {
    "name": "ClimateBooking",
@@ -745,6 +745,14 @@
      "default": null
     },
     {
+     "name": "ac_switch",
+     "type": {
+      "opt": "int"
+     },
+     "required": false,
+     "default": null
+    },
+    {
      "name": "air_set",
      "type": {
       "opt": "str"
@@ -830,6 +838,12 @@
      "default": null
     },
     {
+     "name": "ac_switch",
+     "type": "int",
+     "required": false,
+     "default": 0
+    },
+    {
      "name": "air_set",
      "type": {
       "opt": "str"
@@ -852,12 +866,6 @@
      },
      "required": false,
      "default": null
-    },
-    {
-     "name": "ac_switch",
-     "type": "int",
-     "required": false,
-     "default": 0
     }
    ]
   },
@@ -7009,6 +7017,22 @@
        },
        "required": false,
        "default": null
+      },
+      {
+       "name": "wind_mode",
+       "type": {
+        "opt": "int"
+       },
+       "required": false,
+       "default": null
+      },
+      {
+       "name": "compressor",
+       "type": {
+        "opt": "bool"
+       },
+       "required": false,
+       "default": null
       }
      ],
      "options_name": "ClimateOptions",
@@ -7920,6 +7944,22 @@
     "name": "fan_level",
     "type": {
      "opt": "int"
+    },
+    "required": false,
+    "default": null
+   },
+   {
+    "name": "wind_mode",
+    "type": {
+     "opt": "int"
+    },
+    "required": false,
+    "default": null
+   },
+   {
+    "name": "compressor",
+    "type": {
+     "opt": "bool"
     },
     "required": false,
     "default": null

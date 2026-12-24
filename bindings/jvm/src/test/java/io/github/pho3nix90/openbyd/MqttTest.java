@@ -321,6 +321,8 @@ class MqttTest {
             commands.put("unlock", () -> car.lock().unlock());
             commands.put("hvac.start", () -> car.hvac().start(new ClimateOptions().temperature(22).duration(10)));
             commands.put("hvac.start with defaults", () -> car.hvac().start());
+            commands.put("hvac.start vents", () -> car.hvac().start(new ClimateOptions().windMode(5)));
+            commands.put("hvac.start fan only", () -> car.hvac().start(new ClimateOptions().compressor(false)));
             commands.put("hvac.stop", () -> car.hvac().stop());
             commands.put("hvac.schedule", () -> car.hvac().schedule(booking));
             commands.put("seat.heat", () -> car.seat().heat(SeatPosition.DRIVER, SeatLevel.HIGH));

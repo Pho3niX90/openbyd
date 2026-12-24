@@ -22,6 +22,7 @@ from pybyd.models.command_gating import (
     evaluate_all_command_gates,
     evaluate_command_gate,
     known_command_function_nos,
+    with_trunk_fallback,
 )
 from pybyd.models.control import RemoteCommand
 from pybyd.models.latest_config import VehicleCapabilities, registered_latest_config_function_nos
@@ -92,6 +93,11 @@ def evaluate_all(capabilities: Any, learn_info: Any = None, **guest) -> Any:
     caps = VehicleCapabilities.model_validate(capabilities)
     return [jsonable(verdict.model_dump(mode="json"))
             for verdict in evaluate_all_command_gates(caps, learn_info=learn_info, **_guest(**guest))]
+
+
+@group.oracle("models.command_gating.with_trunk_fallback", errors=ERRORS)
+def trunk_fallback(function_nos: list[str], learn_info: Any = None) -> list[str]:
+    return sorted(with_trunk_fallback(set(function_nos), learn_info))
 
 
 @group.oracle("models.command_gating.evaluate_rule", errors=ERRORS)
@@ -299,6 +305,42 @@ def _random_capabilities(rng: random.Random) -> Any:
     return payload
 
 
+# tests/test_trunk_fallback.py: sets with and without the trunk node and its commands, and learn info of every shape.
+TRUNK_SETS = [[], ["10020003"], ["1005", "10020003"], ["10020003", "1020"], ["10020003", "1021"],
+              ["10020003", "1020", "1021"], ["1020"], ["1005"]]
+TRUNK_LEARN_INFO: list[Any] = [None, {}, *({"trunkLearnInfo": value} for value in
+                                           (1, 0, -1, 2, True, False, None, 0.5, 1.0, "", "1", [], [1], {}, {"a": 1})),
+                               {"openWindowLearnInfo": 1}]
+
+
+@group.recorded
+def recorded_trunk() -> Iterator[Case]:
+    for function_nos in TRUNK_SETS:
+        for learn_info in TRUNK_LEARN_INFO:
+            yield "models.command_gating.with_trunk_fallback", {"function_nos": function_nos, "learn_info": learn_info}
+    for learn_info in TRUNK_LEARN_INFO:
+        for function_nos in TRUNK_SETS[1:5]:
+            capabilities = {"function_nos": function_nos}
+            for command in ("OPENTRUNK", "CLOSETRUNK", "LOCKDOOR"):
+                yield "models.command_gating.evaluate_command_gate", _gate_args(command, capabilities, None, learn_info)
+        yield "models.command_gating.evaluate_all_command_gates", {"capabilities": {"function_nos": ["10020003"]},
+                                                                   "learn_info": learn_info}
+    # A guest's allow list still applies.
+    for grant in (["2", "21"], ["2", "21", "1005"], ["2", "21", "1005", "1020"]):
+        yield "models.command_gating.evaluate_command_gate", _gate_args(
+            "OPENTRUNK", {"function_nos": ["1005", "10020003"]}, None, {"trunkLearnInfo": 1},
+            is_shared=True, guest_permissions=grant)
+
+
+@group.fuzz
+def fuzz_trunk(rng: random.Random) -> Iterator[Case]:
+    while True:
+        args = {"function_nos": rng.sample(["10020003", "1020", "1021", "1005", "1026", ""], k=rng.randint(0, 4)),
+                "learn_info": _random_mapping(rng, ["trunkLearnInfo", "openWindowLearnInfo"], LEARN_VALUES)}
+        if json_safe(args):
+            yield "models.command_gating.with_trunk_fallback", args
+
+
 def _random_mapping(rng: random.Random, keys: list[str], values: list[Any]) -> Any:
     if rng.random() < 0.25:
         return None
@@ -354,7 +396,8 @@ def fuzz(rng: random.Random) -> Iterator[Case]:
 def fuzz_all(rng: random.Random) -> Iterator[Case]:
     while True:
         args = {"capabilities": _random_capabilities(rng),
-                "learn_info": _random_mapping(rng, ["openWindowLearnInfo", "openWindow499LearnInfo"], LEARN_VALUES)}
+                "learn_info": _random_mapping(rng, ["openWindowLearnInfo", "openWindow499LearnInfo",
+                                                    "trunkLearnInfo"], LEARN_VALUES)}
         if rng.random() < 0.4:
             args.update(is_shared=rng.random() < 0.8, guest_permissions=rng.choice(GUEST_GRANTS))
         if json_safe(args):

@@ -1031,6 +1031,8 @@ fn every_car_command_reaches_the_client() {
         ("car.lock.lock", json!({})),
         ("car.lock.unlock", json!({})),
         ("car.hvac.start", json!({"temperature": 22, "duration": 10})),
+        ("car.hvac.start", json!({"wind_mode": 5})),
+        ("car.hvac.start", json!({"compressor": false})),
         ("car.hvac.stop", json!({})),
         (
             "car.hvac.schedule",
@@ -1076,6 +1078,8 @@ fn every_car_command_reaches_the_client() {
             json!({"temperature": "warm"}),
             "TypeError",
         ),
+        ("car.hvac.start", json!({"wind_mode": 6}), "ValueError"),
+        ("car.hvac.start", json!({"compressor": 1}), "TypeError"),
     ] {
         assert_eq!(
             call(&client, method, with(args)).unwrap_err().class,

@@ -103,6 +103,8 @@ class HvacFeature(_Feature):
         duration: int = 20,
         cycle_mode: int | None = None,
         fan_level: int | None = None,
+        wind_mode: int | None = None,
+        compressor: bool | None = None,
     ) -> None:
         """Start climate control, or change a running session's settings.
 
@@ -113,9 +115,21 @@ class HvacFeature(_Feature):
         face and feet, unless a running manual session already uses other
         vents. Without a known HVAC status the status is fetched first, as
         pyBYD does.
+
+        ``wind_mode`` 1-5 chooses the vents (see ``HvacWindMode``);
+        ``compressor`` ``False`` runs the fan only and ``True`` turns the A/C
+        back on. Vents and fan only are sent in manual mode, at fan level 3
+        when no level is given or reported. ``None`` keeps a running manual
+        session's setting. Both are only confirmed on a Dolphin Surf.
         """
         await self._run(
-            "start", temperature=temperature, duration=duration, cycle_mode=cycle_mode, fan_level=fan_level
+            "start",
+            temperature=temperature,
+            duration=duration,
+            cycle_mode=cycle_mode,
+            fan_level=fan_level,
+            wind_mode=wind_mode,
+            compressor=compressor,
         )
 
     async def stop(self) -> None:

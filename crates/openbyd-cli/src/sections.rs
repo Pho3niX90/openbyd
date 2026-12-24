@@ -103,7 +103,18 @@ async fn capabilities(client: &Client, vin: &str) -> Result<VehicleCapabilities,
     let capabilities = client.get_vehicle_capabilities(vin, false).await;
     if capabilities.source.starts_with("unknown") {
         let latest = client.get_latest_config(vin).await?;
-        return Ok(VehicleCapabilities::from_latest_config(vin, &latest));
+        if client.vehicle_metadata(vin).is_none() {
+            client.get_vehicles().await?;
+        }
+        let learn_info = client
+            .vehicle_metadata(vin)
+            .and_then(|vehicle| vehicle.learn_info());
+        return Ok(VehicleCapabilities::from_latest_config_with_learn_info(
+            vin,
+            &latest,
+            learn_info.as_ref(),
+        )
+        .expect("a vehicle's learn info holds integers"));
     }
     Ok(capabilities)
 }

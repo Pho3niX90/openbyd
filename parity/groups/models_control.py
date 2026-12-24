@@ -516,7 +516,7 @@ INVALID: dict[str, list[dict[str, Any]]] = {
         {"mainSettingTemp": 7},
     ],
     "models.control.ClimateScheduleParams": [
-        {"remote_mode": 4}, {"remote_mode": 0}, {"booking_id": 0}, {"booking_time": 0}, {"ac_switch": 2},
+        {"remote_mode": 4}, {"remote_mode": 0}, {"booking_id": 0}, {"booking_time": 0}, {"ac_switch": 2}, {"ac_switch": 1}, {"ac_switch": -1}, {"ac_switch": "2"}, {"ac_switch": 1.5},
         {"wind_mode": -1}, {"remote_mode": 2, "remoteMode": 2},
     ],
     "models.control.SeatClimateParams": [

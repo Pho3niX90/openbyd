@@ -118,7 +118,7 @@ def _call(cap: Any, method: str, args: dict[str, Any]) -> Any:
     if isinstance(cap, (SteeringCapability, BatteryHeatCapability)):
         return cap.heat(on=args["on"])
     if isinstance(cap, HvacCapability) and method == "start":
-        kwargs: dict[str, Any] = {key: args[key] for key in ("cycle_mode", "fan_level") if key in args}
+        kwargs: dict[str, Any] = {key: args[key] for key in START_OPTIONS if key in args}
         if args.get("temperature") is not None:
             kwargs["temperature"] = float(args["temperature"])
         if args.get("duration") is not None:
@@ -223,6 +223,8 @@ for _file, (_class, _methods, _flags) in CLASSES.items():
 # ---------------------------------------------------------------------------
 
 HAN_HVAC = {"vdeTempRangeMin": 17, "vdeTempRangeMax": 33, "pm": 5}
+# The keyword arguments of HvacCapability.start passed on as they are.
+START_OPTIONS = ("cycle_mode", "fan_level", "wind_mode", "compressor")
 RUNNING = {"status": 1, "cycleChoice": 1, "windPosition": 3, "pm": 5}
 # A running session in manual mode, with air to the feet (pyBYD #124).
 MANUAL = {"status": 1, "cycleChoice": 2, "windPosition": 3, "airConditioningMode": 2, "windMode": 3, "pm": 5}
@@ -275,6 +277,18 @@ def _upstream() -> Iterator[tuple[str, dict[str, Any]]]:
         yield case("hvac", state={"hvac": {**MANUAL, "airConditioningMode": 1, "windMode": 4}}, method="start", args=args)
     yield case("hvac", state={"hvac": {**MANUAL, "airConditioningMode": 1, "windMode": 4}}, method="start",
                args=_start(fan_level=6))
+    # tests/test_hvac_live_controls.py: the air source, vents and compressor.
+    live = {**MANUAL, "windMode": 2}
+    for cycle in (1, 2):
+        yield case("hvac", state={"hvac": {**live, "cycleChoice": 3 - cycle}}, method="start",
+                   args=_start(cycle_mode=cycle))
+    yield case("hvac", state=blank, method="start", args=_start(wind_mode=5))
+    yield case("hvac", state=blank, method="start", args=_start(wind_mode=6))
+    yield case("hvac", state={"hvac": {**live, "windPosition": 6}}, method="start", args=_start(wind_mode=3))
+    yield case("hvac", state={"hvac": {**live, "acSwitch": 2}}, method="start", args=_start(compressor=False))
+    yield case("hvac", state={"hvac": {**live, "acSwitch": 1}}, method="start", args=_start(temperature=23))
+    yield case("hvac", state={"hvac": {**live, "acSwitch": 1}}, method="start", args=_start(compressor=True))
+    yield case("hvac", state={"hvac": {**live, "airConditioningMode": 1, "acSwitch": 1}}, method="start", args=_start())
     # The range is fetched when no HVAC status is known; a failed fetch falls back to 15-31.
     yield case("hvac", state=blank, method="start", args=_start(),
                refresh={"result": {"status": 2, "vdeTempRangeMin": 17, "vdeTempRangeMax": 33, "pm": 5}})
@@ -346,6 +360,24 @@ def _rule_cases() -> Iterator[tuple[str, dict[str, Any]]]:
                     {"airConditioningMode": -1}, {"airConditioningMode": 3}, {"status": 2}):
         for args in ({}, {"cycle_mode": 1}, {"fan_level": 5}):
             yield case("hvac", state={"hvac": {**MANUAL, **changes}}, method="start", args=args)
+    # Vents and compressor: every choice against no session, an auto and a manual one, each reported setting.
+    for wind_mode in (None, 0, 1, 2, 3, 4, 5, 6, -1):
+        for state in (None, {"hvac": {**RUNNING, "status": 2}}, {"hvac": RUNNING}, {"hvac": MANUAL},
+                      {"hvac": {**MANUAL, "windPosition": None}}):
+            yield case("hvac", state=state, method="start", args={"wind_mode": wind_mode})
+    for ac_switch in (None, -1, 0, 1, 2, 7):
+        for mode in (1, 2):
+            session = {**MANUAL, "airConditioningMode": mode, "acSwitch": ac_switch}
+            for args in ({}, {"compressor": True}, {"compressor": False}, {"cycle_mode": 1}, {"fan_level": 5},
+                         {"compressor": False, "wind_mode": 4, "fan_level": 1}, {"compressor": True, "wind_mode": 3}):
+                yield case("hvac", state={"hvac": session}, method="start", args=args)
+                yield case("hvac", state={"hvac": {**session, "windPosition": 0}}, method="start", args=args)
+            yield case("hvac", state={"hvac": {**session, "status": 2}}, method="start", args={})
+    for compressor in (None, True, False):
+        yield case("hvac", state=None, method="start", args={"compressor": compressor})
+    # The checks run in order: fan level, vents, duration.
+    yield case("hvac", state=None, method="start", args={"fan_level": 9, "wind_mode": 9, "duration": 1})
+    yield case("hvac", state=None, method="start", args={"wind_mode": 9, "duration": 1})
     # Refresh: the reply, a non-pyBYD error, an invalid payload; none when the state is known.
     yield case("hvac", state=None, method="start", args={}, refresh={"result": HAN_HVAC})
     yield case("hvac", state={"hvac": None}, method="start", args={}, refresh={"error": {"class": "ValueError"}})
@@ -429,6 +461,10 @@ def random_args(rng: random.Random, file: str, method: str) -> dict[str, Any]:
             args["cycle_mode"] = rng.choice([None, 1, 2, 1, 2, 0, 3, -1])
         if rng.random() < 0.5:
             args["fan_level"] = rng.choice([None, 1, 3, 5, 7, 0, 8])
+        if rng.random() < 0.4:
+            args["wind_mode"] = rng.choice([None, 1, 2, 3, 4, 5, 0, 6])
+        if rng.random() < 0.4:
+            args["compressor"] = rng.choice([None, True, False])
         return args
     if file == "hvac" and method == "schedule":
         return {"params": rng.choice([{}, {"temperature": 22.0}, {"temperature": 99.0}, {"booking_id": 3},

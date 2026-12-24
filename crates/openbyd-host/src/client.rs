@@ -311,6 +311,8 @@ fn climate_start(args: &Args) -> Result<ClimateStart, HostError> {
         duration: args.int_or("duration", defaults.duration)?,
         cycle_mode: args.opt_int("cycle_mode")?,
         fan_level: args.opt_int("fan_level")?,
+        wind_mode: args.opt_int("wind_mode")?,
+        compressor: args.opt_bool("compressor")?,
     })
 }
 

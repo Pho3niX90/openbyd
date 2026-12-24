@@ -523,18 +523,27 @@ pub fn shadow_compare(
             None => error(),
         },
         Some(vin) => {
-            let derived = catch_unwind(AssertUnwindSafe(|| {
-                latest_config::VehicleLatestConfig::parse(&raw, &context)
-                    .ok()
-                    .and_then(|latest| {
-                        latest_config::VehicleCapabilities::from_latest_config(&vin, &latest)
-                            .fields()
-                    })
-            }))
-            .ok()
-            .flatten();
-            let derived = derived.map(|ours| differing_fields(&ours, theirs.clone()));
-            if derived.as_ref().is_some_and(Vec::is_empty) {
+            // The learn info pyBYD's client passed along is not part of the
+            // dump. It only decides the trunk flags of a car that lists the
+            // trunk but neither command, so either answer is pyBYD's.
+            let trunk_learned = Map::from_iter([("trunkLearnInfo".to_owned(), Value::from(1))]);
+            let derive = |learn_info: Option<&Map<String, Value>>| {
+                catch_unwind(AssertUnwindSafe(|| {
+                    let latest = latest_config::VehicleLatestConfig::parse(&raw, &context).ok()?;
+                    latest_config::VehicleCapabilities::from_latest_config_with_learn_info(
+                        &vin, &latest, learn_info,
+                    )
+                    .ok()?
+                    .fields()
+                }))
+                .ok()
+                .flatten()
+                .map(|ours| differing_fields(&ours, theirs.clone()))
+            };
+            let derived = derive(None);
+            if derived.as_ref().is_some_and(Vec::is_empty)
+                || derive(Some(&trunk_learned)).is_some_and(|fields| fields.is_empty())
+            {
                 return Vec::new();
             }
             // A model validated straight from a dict of flags keeps that dict

@@ -253,6 +253,8 @@ public sealed class MqttTests
             ("unlock", () => car.Lock.UnlockAsync()),
             ("hvac.start", () => car.Hvac.StartAsync(temperature: 22, duration: 10)),
             ("hvac.start with defaults", () => car.Hvac.StartAsync()),
+            ("hvac.start vents", () => car.Hvac.StartAsync(windMode: 5)),
+            ("hvac.start fan only", () => car.Hvac.StartAsync(compressor: false)),
             ("hvac.stop", () => car.Hvac.StopAsync()),
             ("hvac.schedule", () => car.Hvac.ScheduleAsync(schedule)),
             ("seat.heat", () => car.Seat.HeatAsync(SeatPosition.Driver, SeatLevel.High)),

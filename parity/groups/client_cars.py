@@ -39,6 +39,8 @@ SHARED = {"vin": VIN2, "energyType": "2", "empowerType": -1, "empowerId": 123}
 LEARN = {"vin": VIN, "energyType": "0", "vehicleFunLearnInfo": {"openWindowLearnInfo": 1}}
 LEARN_BAD = {"vin": VIN, "energyType": "0", "vehicleFunLearnInfo": {"openWindowLearnInfo": "x"}}
 WINDOWS = {"cfFixedList": [{"functionNo": no} for no in ["1005", "1026", "1027"]]}
+TRUNK = {"cfFixedList": [{"functionNo": no} for no in ["1005", "10020003"]]}
+TRUNK_LEARN = {"vin": VIN, "energyType": "2", "vehicleFunLearnInfo": {"trunkLearnInfo": 1, "musics": "[]"}}
 NO_FUNCTIONS = {"cfFixedList": []}
 
 
@@ -64,6 +66,14 @@ def recorded():
     for vehicle in (LEARN, LEARN_BAD, {**LEARN, "vehicleFunLearnInfo": {"openWindowLearnInfo": 0}}):
         yield "client.get_car", client_case(state=logged_in(), replies=[vehicles(vehicle), configs(WINDOWS)], vin=VIN)
         yield "client.get_car", client_case(state=logged_in(), replies=[configs(WINDOWS)], vin=VIN, vehicle=vehicle)
+    # the trunk flags fall back to it (pyBYD #129); a guest's grant still applies
+    for vehicle in (TRUNK_LEARN, {**TRUNK_LEARN, "vehicleFunLearnInfo": {"trunkLearnInfo": 0}}, OWNER,
+                    {**TRUNK_LEARN, "empowerType": -1, "rangeDetailList": [{"code": "3", "childList": [{"code": "31"}]}]}):
+        yield "client.get_car", client_case(state=logged_in(), replies=[vehicles(vehicle), configs(TRUNK)], vin=VIN)
+        # a given vehicle is not in the client's list, so the list is fetched for its learn info
+        yield "client.get_car", client_case(
+            state=logged_in(), replies=[configs(TRUNK), vehicles(vehicle)], vin=VIN, vehicle=vehicle
+        )
     # a VIN the account does not have, an empty list, a failing list
     yield "client.get_car", client_case(state=logged_in(), replies=[vehicles(SHARED)], vin=VIN)
     yield "client.get_car", client_case(state=logged_in(), replies=[vehicles()], vin=VIN)
@@ -129,9 +139,9 @@ def recorded():
 def _random_case(rng) -> dict:
     case = random_client_case(rng, "get_car")
     roll = rng.random()
-    vehicle_list = [rng.choice([OWNER, SHARED, LEARN, LEARN_BAD])]
+    vehicle_list = [rng.choice([OWNER, SHARED, LEARN, LEARN_BAD, TRUNK_LEARN])]
     if roll < 0.5:
-        case["replies"][:0] = [vehicles(*vehicle_list), configs(rng.choice([WINDOWS, NO_FUNCTIONS, ALL_FUNCTIONS_CONFIG]))]
+        case["replies"][:0] = [vehicles(*vehicle_list), configs(rng.choice([WINDOWS, NO_FUNCTIONS, ALL_FUNCTIONS_CONFIG, TRUNK]))]
     elif roll < 0.7:
         case["args"]["vehicle"] = rng.choice([OWNER, LEARN, LEARN_BAD, SHARED])
     if rng.random() < 0.3:

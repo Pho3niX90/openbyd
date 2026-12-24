@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::base::{self, BydModel, Fields, Plan};
-use super::command_gating::known_command_function_nos;
+use super::command_gating::{known_command_function_nos, with_trunk_fallback};
 use crate::coerce::{self, ValidationError};
 use crate::parity::{Args, Outcome, ParityError};
 
@@ -270,13 +270,6 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
         key: "direct_tpms",
         name: "Direct tire pressure",
         function_nos: &["10040001"],
-        category: "sensor",
-        description: "",
-    },
-    FeatureSpec {
-        key: "sentry",
-        name: "Sentry mode",
-        function_nos: &["1024"],
         category: "sensor",
         description: "",
     },
@@ -611,8 +604,6 @@ pub struct VehicleCapabilities {
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub direct_tpms: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
-    pub sentry: Option<bool>,
-    /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub vehicle_health: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_tpms: Option<bool>,
@@ -684,7 +675,6 @@ impl VehicleCapabilities {
             "energy_analysis" => self.energy_analysis,
             "tpms" => self.tpms,
             "direct_tpms" => self.direct_tpms,
-            "sentry" => self.sentry,
             "vehicle_health" => self.vehicle_health,
             "health_tpms" => self.health_tpms,
             "health_steering" => self.health_steering,
@@ -702,12 +692,30 @@ impl VehicleCapabilities {
         }
     }
 
-    /// Builds the capability flags from a latest-config reply.
+    /// Builds the capability flags from a latest-config reply alone.
+    ///
+    /// Without the car's learn info the trunk commands of a car that lists
+    /// neither read as unsupported; see [`Self::from_latest_config_with_learn_info`].
+    pub fn from_latest_config(vin: &str, latest: &VehicleLatestConfig) -> Self {
+        Self::from_latest_config_with_learn_info(vin, latest, None)
+            .expect("only learn info can fail")
+    }
+
+    /// Builds the capability flags from a latest-config reply and the car's
+    /// `vehicleFunLearnInfo` (pyBYD's `from_latest_config(..., learn_info=...)`).
     ///
     /// Flags are derived from `functionNo` alone, one per [`FEATURE_REGISTRY`]
-    /// row; `unknown_function_nos` lists what
+    /// row, except the trunk commands, which can fall back to `learn_info`
+    /// ([`with_trunk_fallback`]). `function_nos` is always what the car
+    /// declares, without the fallback; `unknown_function_nos` lists what
     /// [`registered_latest_config_function_nos`] does not know.
-    pub fn from_latest_config(vin: &str, latest: &VehicleLatestConfig) -> Self {
+    ///
+    /// Fails only when `trunkLearnInfo` is a non-empty string, list or dict.
+    pub fn from_latest_config_with_learn_info(
+        vin: &str,
+        latest: &VehicleLatestConfig,
+        learn_info: Option<&Map<String, Value>>,
+    ) -> Result<Self, ValidationError> {
         let mut function_nos = BTreeSet::new();
         let mut codes = BTreeSet::new();
         for item in latest.iter_functions() {
@@ -726,6 +734,10 @@ impl VehicleCapabilities {
             .iter()
             .filter(|function_no| !known.contains(function_no.as_str()))
             .collect();
+        let effective = with_trunk_fallback(
+            function_nos.iter().map(String::as_str).collect(),
+            learn_info,
+        )?;
         let mut values = Map::new();
         values.insert("vin".to_owned(), json!(vin));
         values.insert("source".to_owned(), json!("latest_config"));
@@ -733,14 +745,14 @@ impl VehicleCapabilities {
             let supported = spec
                 .function_nos
                 .iter()
-                .any(|function_no| function_nos.contains(*function_no));
+                .any(|function_no| effective.contains(*function_no));
             values.insert(spec.key.to_owned(), json!(supported));
         }
         values.insert("function_nos".to_owned(), json!(function_nos));
         values.insert("codes".to_owned(), json!(codes));
         values.insert("unknown_function_nos".to_owned(), json!(unknown));
         values.insert("raw".to_owned(), Value::Object(latest.raw.clone()));
-        Self::parse(&Value::Object(values), &Value::Null).expect("built from valid values")
+        Ok(Self::parse(&Value::Object(values), &Value::Null).expect("built from valid values"))
     }
 
     /// This map with what a shared guest's grant does not allow switched off
@@ -875,7 +887,6 @@ impl BydModel for VehicleCapabilities {
             energy_analysis: fields.opt("energy_analysis", coerce::boolean),
             tpms: fields.opt("tpms", coerce::boolean),
             direct_tpms: fields.opt("direct_tpms", coerce::boolean),
-            sentry: fields.opt("sentry", coerce::boolean),
             vehicle_health: fields.opt("vehicle_health", coerce::boolean),
             health_tpms: fields.opt("health_tpms", coerce::boolean),
             health_steering: fields.opt("health_steering", coerce::boolean),
@@ -939,7 +950,16 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         "models.latest_config.VehicleCapabilities.from_latest_config" => {
             args.str("vin").and_then(|vin| {
                 let latest = VehicleLatestConfig::parse(args.value("latest"), &Value::Null)?;
-                let capabilities = VehicleCapabilities::from_latest_config(vin, &latest);
+                let learn_info = match args.0.get("learn_info") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(entries)) => Some(entries),
+                    Some(_) => {
+                        return Err(ParityError::bad_arguments("learn_info must be an object"));
+                    }
+                };
+                let capabilities = VehicleCapabilities::from_latest_config_with_learn_info(
+                    vin, &latest, learn_info,
+                )?;
                 Ok(json!({
                     "dump": capabilities.dump(),
                     "feature_report": capabilities.feature_report(),

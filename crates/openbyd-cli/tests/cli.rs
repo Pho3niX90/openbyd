@@ -1064,3 +1064,22 @@ async fn capabilities_report_why_the_latest_config_failed() {
     assert_eq!(out.code, 1, "{}", out.stderr);
     assert_eq!(out.json()["error"]["code"], json!("9999"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capabilities_fetched_again_still_read_the_learn_info() {
+    let server = world().await;
+    server.reply(
+        "/app/account/getAllListByUserId",
+        Reply::Data(json!([{"vin": VIN, "vehicleFunLearnInfo": {"trunkLearnInfo": 1}}])),
+    );
+    let trunk = json!({VIN: {"cfFixedList": [{"functionNo": "10020003"}]}});
+    server.reply("/vehicle/vehicleswitch/getLatestConfig", Reply::Data(trunk));
+    // The first fetch fails, which the client turns into "unknown" capabilities.
+    server.script(
+        "/vehicle/vehicleswitch/getLatestConfig",
+        [Reply::code("9999")],
+    );
+    let out = run(&server.url(), &["get", "capabilities", "--vin", VIN], &[]).await;
+    assert_eq!(out.code, 0, "{}", out.stderr);
+    assert_eq!(out.json()["open_trunk"], json!(true), "{}", out.stdout);
+}

@@ -273,7 +273,7 @@ impl Serialize for CommandLifecycleStatus {
 
 /// What Python's `int(value)` does with a JSON value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PyIntOf {
+pub(crate) enum PyIntOf {
     /// An integer that fits `i64`.
     Int(i64),
     /// A valid integer outside `i64`.
@@ -314,7 +314,7 @@ fn python_int(value: &Value) -> PyIntOf {
 /// CPython's `int(str)`: non-ASCII decimal digits become ASCII, non-ASCII
 /// whitespace becomes a space, any other non-ASCII character fails, then
 /// ASCII whitespace is stripped and a base-10 literal must remain.
-fn python_int_text(text: &str) -> PyIntOf {
+pub(crate) fn python_int_text(text: &str) -> PyIntOf {
     let mut mapped = String::with_capacity(text.len());
     for c in text.chars() {
         if u32::from(c) < 0x7f {
@@ -1082,6 +1082,9 @@ pub struct ClimateStartArgs {
     pub wind_level: Option<i64>,
     /// Airflow direction (see [`crate::models::hvac::HvacWindMode`]), `>= 0`. Not sent when `None`.
     pub wind_mode: Option<i64>,
+    /// 1=fan only, 2=A/C on, `>= 0`. Not sent when `None`: a new start then turns
+    /// the A/C on, while a running session keeps its setting.
+    pub ac_switch: Option<i64>,
     /// OPENAIR operation: `None` starts a session, `"14"` adjusts the setpoint of a running one.
     pub air_set: Option<String>,
 }
@@ -1099,6 +1102,7 @@ impl Default for ClimateStartArgs {
             air_conditioning_mode: 1,
             wind_level: None,
             wind_mode: None,
+            ac_switch: None,
             air_set: None,
         }
     }
@@ -1146,6 +1150,9 @@ impl ClimateStartParams {
         if let Some(wind_mode) = args.wind_mode {
             check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
         }
+        if let Some(ac_switch) = args.ac_switch {
+            check_bounds("ac_switch", ac_switch, Some(0), None, &mut failures);
+        }
         failures.finish()?;
         check_temps(
             [args.temperature, args.copilot_temperature],
@@ -1168,6 +1175,7 @@ impl ClimateStartParams {
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
             wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
+            ac_switch: reader.opt("ac_switch", bounded(Some(0), None)),
             air_set: reader.opt("air_set", stripped),
         };
         reader.finish()?;
@@ -1196,6 +1204,7 @@ impl ClimateStartParams {
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
             ("wind_mode", json!(args.wind_mode)),
+            ("ac_switch", json!(args.ac_switch)),
         ]
     }
 
@@ -2005,6 +2014,10 @@ mod tests {
             },
             ClimateStartArgs {
                 wind_mode: Some(-1),
+                ..Default::default()
+            },
+            ClimateStartArgs {
+                ac_switch: Some(-1),
                 ..Default::default()
             },
             ClimateStartArgs {

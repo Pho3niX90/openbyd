@@ -1,4 +1,4 @@
-{"group": "api_smart_charging", "upstream_commit": "f13972ce03a96447dfaff67be150f9f5b2bbb6ca", "cases": [
+{"group": "api_smart_charging", "upstream_commit": "21177afa62d887203966f6e8ffdacd5b345c840a", "cases": [
 {"call":"api.smart_charging.constants","args":{},"ok":{"_TOGGLE_ENDPOINT":"/control/smartCharge/changeChargeStatue","_RESULT_ENDPOINT":"/control/smartCharge/changeResult","_SAVE_ENDPOINT":"/control/smartCharge/saveOrUpdate","_GET_AC_LIMIT_ENDPOINT":"/control/smartCharge/getAcCurrentLimit","VEHICLE_UNREACHABLE_CODES":["6002"]}},
 {"call":"api.smart_charging.is_charge_change_ready","args":{"payload":{}},"ok":false},
 {"call":"api.smart_charging.is_charge_change_ready","args":{"payload":{"res":1}},"ok":false},

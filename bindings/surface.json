@@ -1,6 +1,6 @@
 {
  "version": "0.1.5",
- "pybyd_commit": "f13972ce03a96447dfaff67be150f9f5b2bbb6ca",
+ "pybyd_commit": "21177afa62d887203966f6e8ffdacd5b345c840a",
  "structs": [
   {
    "name": "ClimateBooking",
@@ -1921,6 +1921,13 @@
     },
     {
      "name": "direct_tpms",
+     "type": {
+      "opt": "bool"
+     },
+     "required": true
+    },
+    {
+     "name": "sentry",
      "type": {
       "opt": "bool"
      },

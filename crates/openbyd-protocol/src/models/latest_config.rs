@@ -274,6 +274,13 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
         description: "",
     },
     FeatureSpec {
+        key: "sentry",
+        name: "Sentry mode",
+        function_nos: &["1024"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
         key: "vehicle_health",
         name: "Vehicle health summary",
         function_nos: &["1023"],
@@ -604,6 +611,8 @@ pub struct VehicleCapabilities {
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub direct_tpms: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub sentry: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub vehicle_health: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_tpms: Option<bool>,
@@ -675,6 +684,7 @@ impl VehicleCapabilities {
             "energy_analysis" => self.energy_analysis,
             "tpms" => self.tpms,
             "direct_tpms" => self.direct_tpms,
+            "sentry" => self.sentry,
             "vehicle_health" => self.vehicle_health,
             "health_tpms" => self.health_tpms,
             "health_steering" => self.health_steering,
@@ -887,6 +897,7 @@ impl BydModel for VehicleCapabilities {
             energy_analysis: fields.opt("energy_analysis", coerce::boolean),
             tpms: fields.opt("tpms", coerce::boolean),
             direct_tpms: fields.opt("direct_tpms", coerce::boolean),
+            sentry: fields.opt("sentry", coerce::boolean),
             vehicle_health: fields.opt("vehicle_health", coerce::boolean),
             health_tpms: fields.opt("health_tpms", coerce::boolean),
             health_steering: fields.opt("health_steering", coerce::boolean),

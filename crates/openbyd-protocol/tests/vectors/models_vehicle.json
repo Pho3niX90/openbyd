@@ -1,4 +1,4 @@
-{"group": "models_vehicle", "upstream_commit": "f13972ce03a96447dfaff67be150f9f5b2bbb6ca", "cases": [
+{"group": "models_vehicle", "upstream_commit": "21177afa62d887203966f6e8ffdacd5b345c840a", "cases": [
 {"call":"models.vehicle.EnergyType","args":{"value":-1},"ok":{"name":"UNKNOWN","value":-1}},
 {"call":"models.vehicle.EnergyType","args":{"value":0},"ok":{"name":"EV","value":0}},
 {"call":"models.vehicle.EnergyType","args":{"value":1},"ok":{"name":"ICE","value":1}},

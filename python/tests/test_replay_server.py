@@ -377,12 +377,13 @@ def test_pushes_arrive_with_their_content_at_their_moment(tmp_path: Path, monkey
     import paho.mqtt.client as mqtt
 
     ca = tmp_path / "ca.pem"
-    original = mqtt.Client.tls_set
+    original = mqtt.Client.tls_set_context
 
-    def tls_set(self: Any, *args: Any, **kwargs: Any) -> None:
-        original(self, ca_certs=str(ca))
+    def tls_set_context(self: Any, context: ssl.SSLContext) -> None:
+        context.load_verify_locations(str(ca))
+        original(self, context)
 
-    monkeypatch.setattr(mqtt.Client, "tls_set", tls_set)
+    monkeypatch.setattr(mqtt.Client, "tls_set_context", tls_set_context)
     received: dict[str, list] = {}
 
     async def main(library: str, replay: Any) -> None:

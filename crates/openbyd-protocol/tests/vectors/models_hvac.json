@@ -1,4 +1,4 @@
-{"group": "models_hvac", "upstream_commit": "0dd6e1263a0e7a66b773a8b2e29edcb58655077b", "cases": [
+{"group": "models_hvac", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
 {"call":"models.hvac.AcSwitch","args":{"value":-1},"ok":{"name":"UNKNOWN","value":-1}},
 {"call":"models.hvac.AcSwitch","args":{"value":1},"ok":{"name":"OFF","value":1}},
 {"call":"models.hvac.AcSwitch","args":{"value":2},"ok":{"name":"ON","value":2}},

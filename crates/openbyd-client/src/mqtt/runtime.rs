@@ -56,9 +56,11 @@
 //!
 //! # How paho's behaviour maps here
 //!
-//! - **Connect**: TLS with the platform's root certificates (as paho's
-//!   `tls_set()`), MQTT v5, the bootstrap's client id, username and
-//!   password and the configured keepalive. Clean start is set on the first
+//! - **Connect**: TLS with the platform's root certificates, MQTT v5, the
+//!   bootstrap's client id, username and password and the configured
+//!   keepalive. The certificate of the Turkish broker has expired; for that
+//!   host only the expiry is ignored and its root trusted
+//!   ([`ignores_certificate_expiry`]). Clean start is set on the first
 //!   CONNECT until the broker answers one, then cleared, as paho's
 //!   `MQTT_CLEAN_START_FIRST_ONLY`. Neither side asks for a session expiry,
 //!   so the broker keeps no session either way and the subscription is made
@@ -94,7 +96,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use openbyd_protocol::mqtt::{MessageDecoder, MessageOutcome, MqttBootstrap, MqttEvent};
+use openbyd_protocol::mqtt::{
+    MessageDecoder, MessageOutcome, MqttBootstrap, MqttEvent, ignores_certificate_expiry,
+};
 use openbyd_protocol::redact::redact_for_log;
 use rumqttc::mqttbytes::QoS;
 use rumqttc::mqttbytes::v5::{Packet, Publish};
@@ -105,6 +109,8 @@ use rumqttc::{
 use serde_json::Value;
 use tokio::sync::{broadcast, oneshot};
 use tokio::task::JoinHandle;
+
+use super::tls::expired_broker_tls;
 
 /// Settings for an [`MqttRuntime`]. Start from `MqttRuntimeOptions::default()`.
 #[derive(Clone)]
@@ -126,7 +132,9 @@ pub struct MqttRuntimeOptions {
     /// the oldest.
     pub notice_capacity: usize,
     /// The TLS settings. `None` uses the platform's root certificates,
-    /// loaded once per process. Plain TCP is not offered.
+    /// loaded once per process, and gets past the expired certificate of the
+    /// Turkish broker ([`ignores_certificate_expiry`]). Plain TCP is not
+    /// offered.
     pub tls: Option<Arc<rustls::ClientConfig>>,
 }
 
@@ -591,7 +599,7 @@ impl MqttRuntime {
         }
         let tls = match &self.options.tls {
             Some(tls) => Arc::clone(tls),
-            None => platform_tls()?,
+            None => broker_tls(&bootstrap.broker_host)?,
         };
         let mut options = MqttOptions::new(
             bootstrap.client_id.clone(),
@@ -620,21 +628,33 @@ impl Drop for MqttRuntime {
     }
 }
 
+/// The TLS configuration for the broker `host` (pyBYD's `_build_tls_context`).
+fn broker_tls(host: &str) -> Result<Arc<rustls::ClientConfig>, MqttStartError> {
+    if ignores_certificate_expiry(host) {
+        expired_broker_tls(|| platform_roots().unwrap_or_else(|_| rustls::RootCertStore::empty()))
+    } else {
+        platform_tls()
+    }
+    .map_err(MqttStartError::Certificates)
+}
+
 /// The client configuration with the platform's root certificates, built once.
-fn platform_tls() -> Result<Arc<rustls::ClientConfig>, MqttStartError> {
+fn platform_tls() -> Result<Arc<rustls::ClientConfig>, String> {
     static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, String>> = OnceLock::new();
     CONFIG
-        .get_or_init(|| {
-            let loaded = rustls_native_certs::load_native_certs();
-            let mut roots = rustls::RootCertStore::empty();
-            let (added, _) = roots.add_parsable_certificates(loaded.certs);
-            if added == 0 {
-                return Err(format!("{:?}", loaded.errors));
-            }
-            client_config(roots)
-        })
+        .get_or_init(|| client_config(platform_roots()?))
         .clone()
-        .map_err(MqttStartError::Certificates)
+}
+
+/// The platform's root certificates; fails when there is none.
+fn platform_roots() -> Result<rustls::RootCertStore, String> {
+    let loaded = rustls_native_certs::load_native_certs();
+    let mut roots = rustls::RootCertStore::empty();
+    let (added, _) = roots.add_parsable_certificates(loaded.certs);
+    if added == 0 {
+        return Err(format!("{:?}", loaded.errors));
+    }
+    Ok(roots)
 }
 
 /// A TLS client configuration trusting `roots`, on the `ring` provider.
@@ -878,6 +898,25 @@ mod tests {
         assert_eq!(delays, [1, 2, 4, 8, 16, 32, 64, 120, 120]);
         backoff.reset();
         assert_eq!(backoff.next_delay(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn only_the_turkish_broker_has_its_own_tls() {
+        let turkish = broker_tls("nxmqoversea-tr.byd.auto").unwrap();
+        let shouted = broker_tls("NXMQOVERSEA-TR.BYD.AUTO").unwrap();
+        assert!(Arc::ptr_eq(&turkish, &shouted));
+        // The others share the platform's configuration (a machine without
+        // root certificates has none).
+        let others = [
+            "nxmqoversea-au.byd.auto",
+            "nxmqoversea-tr.byd.auto.example.com",
+        ];
+        for other in others.map(broker_tls) {
+            match (other, platform_tls()) {
+                (Ok(other), Ok(platform)) => assert!(Arc::ptr_eq(&other, &platform)),
+                (other, platform) => assert!(other.is_err() && platform.is_err()),
+            }
+        }
     }
 
     #[test]

@@ -615,6 +615,7 @@ fn client_call(method: &str, raw: &Value) -> Outcome {
     let env = Arc::new(
         ScriptedEnv::new(args.i64("now_ms")?, args.str("seed")?, replies)
             .with_dates(crate::scripted::dates_from_json(entries))
+            .with_durations(crate::scripted::durations_from_json(entries))
             .with_mqtt(mqtt, starts),
     );
     let config = BydConfig::from_kwargs(

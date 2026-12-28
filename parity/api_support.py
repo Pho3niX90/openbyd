@@ -40,7 +40,9 @@ Both sides follow the same rules, so neither has to count clock reads:
   through every ``except`` in pyBYD and ends the flow. A reply may carry
   ``"date"``, the HTTP ``Date`` header it came with: the transport's
   ``server_time_offset_ms`` follows it through pyBYD's own
-  ``SecureTransport._sync_clock_from_header``, on a host whose zone is UTC.
+  ``SecureTransport._sync_clock_from_header``, on a host whose zone is UTC. It
+  may also carry ``"took"``, the seconds the request took: both clocks move on by
+  that much before the reply arrives, without a step.
 
 Porting a flow needs an oracle and cases::
 
@@ -363,6 +365,11 @@ def date_reply(entry: dict, date: str) -> dict:
     return {**entry, "date": date}
 
 
+def slow_reply(entry: dict, seconds: float) -> dict:
+    """``entry`` arriving ``seconds`` after its request."""
+    return {**entry, "took": seconds}
+
+
 def http_date(ms: int) -> str:
     """The ``Date`` header for the instant ``ms`` (whole seconds, GMT)."""
     import email.utils
@@ -373,11 +380,12 @@ def http_date(ms: int) -> str:
 class ScriptedTransport:
     """Stands in for ``SecureTransport``: records each request, answers from the script."""
 
-    def __init__(self, replies: list[dict], steps: list[dict]) -> None:
+    def __init__(self, replies: list[dict], steps: list[dict], clock: _Clock) -> None:
         import logging
 
         self.replies = list(replies)
         self.steps = steps
+        self.clock = clock
         self.server_time_offset_ms = 0
         self._logger = logging.getLogger("parity.transport")
 
@@ -390,6 +398,7 @@ class ScriptedTransport:
         if not self.replies:
             raise ScriptExhausted(f"no scripted reply left for {endpoint}")
         entry = self.replies.pop(0)
+        self.clock.slept += entry.get("took", 0.0)
         if entry.get("date") is not None:
             with utc_host():
                 SecureTransport._sync_clock_from_header(self, entry["date"])
@@ -458,7 +467,7 @@ def run_flow(
     """Run a pyBYD flow against the script and return its trace."""
     clock = _Clock(now_ms, seed)
     steps: list[dict] = []
-    transport = ScriptedTransport(replies, steps)
+    transport = ScriptedTransport(replies, steps, clock)
     transport.server_time_offset_ms = server_time_offset_ms
 
     async def sleep(delay: float, result: Any = None) -> Any:
@@ -858,7 +867,7 @@ def run_client(  # noqa: C901, PLR0913, PLR0915
 
     clock = _Clock(now_ms, seed)
     steps: list[dict] = []
-    transport = ScriptedTransport(replies, steps)
+    transport = ScriptedTransport(replies, steps, clock)
     harness = _ClientHarness(clock, steps, mqtt or [], mqtt_starts or [])
     options = options or {}
 

@@ -15,6 +15,7 @@
 //! [`openbyd_protocol::mqtt`] and are re-exported here.
 
 pub mod runtime;
+mod tls;
 
 use openbyd_protocol::error::Error;
 use openbyd_protocol::models::base::BydModel;
@@ -24,7 +25,7 @@ use serde_json::Value;
 pub use openbyd_protocol::mqtt::{
     EMQ_BROKER_ENDPOINT, MessageDecoder, MessageOutcome, MqttBootstrap, MqttEvent,
     broker_from_reply, build_client_id, build_mqtt_bootstrap, build_mqtt_password,
-    decode_mqtt_payload, parse_broker, unix_seconds,
+    decode_mqtt_payload, ignores_certificate_expiry, parse_broker, unix_seconds,
 };
 pub use runtime::{
     EventFilter, EventWaiter, MqttNotice, MqttRuntime, MqttRuntimeOptions, MqttStartError,

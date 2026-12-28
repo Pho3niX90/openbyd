@@ -1,7 +1,8 @@
-//! The vehicle list and guest grant endpoints (`pybyd/_api/vehicle.py`),
+//! The vehicle lists and guest grant endpoints (`pybyd/_api/vehicle.py`),
 //! and the helpers the read flows of this crate share.
 //!
 //! - `/app/account/getAllListByUserId`
+//! - `/app/vehicle/getPaginatedVehicleListByUserId`
 //! - `/vehicle/empower/query/empowerDetailByVin`
 
 use std::future::Future;
@@ -17,10 +18,15 @@ use crate::api::Context;
 use crate::api::common::{
     ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_token_json,
 };
+use crate::api::control::python_int;
 use crate::env::Env;
 use crate::scripted::{Scenario, describe};
 
 const ENDPOINT: &str = "/app/account/getAllListByUserId";
+const PAGED_ENDPOINT: &str = "/app/vehicle/getPaginatedVehicleListByUserId";
+/// The largest page size pyBYD has seen working. How to ask for a further
+/// page is unknown, so one request has to cover the whole list.
+const PAGE_SIZE: i128 = 150;
 /// Where a shared guest's grant is read.
 pub const EMPOWER_DETAIL_ENDPOINT: &str = "/vehicle/empower/query/empowerDetailByVin";
 
@@ -154,6 +160,72 @@ pub async fn fetch_vehicle_list<E: Env>(cx: Context<'_, E>) -> Result<Vec<Vehicl
     items.iter().map(parse_model).collect()
 }
 
+/// The number of cars on the account, which the paged list repeats on every
+/// car: `int(items[0].get("totalVehicle") or 0)`, and 0 for an empty list.
+fn total_vehicles(items: &[Value]) -> Result<i128, Error> {
+    match items.first() {
+        None => Ok(0),
+        Some(Value::Object(first)) => match first.get("totalVehicle") {
+            Some(total) if py_truthy(total) => python_int(total),
+            _ => Ok(0),
+        },
+        Some(_) => Err(Error::new(
+            ErrorKind::AttributeError,
+            "object has no attribute 'get'",
+        )),
+    }
+}
+
+/// Fetches all vehicles from the paged endpoint, which answers in seconds
+/// where [`fetch_vehicle_list`] times out in the cloud (accounts with 100 or
+/// more cars).
+///
+/// The entries carry fewer fields, for example no `energyType`, `empowerId`
+/// or `vehicleFunLearnInfo`. When the account has more cars than the page
+/// holds, the request is repeated with a page that fits them all. A list that
+/// is still incomplete fails with a `BydApiError` (code `"incomplete_list"`)
+/// rather than leave cars out.
+pub async fn fetch_paged_vehicle_list<E: Env>(cx: Context<'_, E>) -> Result<Vec<Vehicle>, Error> {
+    let mut page_size = PAGE_SIZE;
+    loop {
+        let mut inner = build_inner_base(
+            cx.config,
+            cx.env.now_ms(),
+            &cx.env.random_bytes(),
+            None,
+            None,
+        );
+        inner.insert("pageSize".into(), json!(page_size.to_string()));
+        let decoded = post_token_json(
+            cx,
+            PAGED_ENDPOINT,
+            &inner,
+            None,
+            None,
+            ErrorCodes::default(),
+            None,
+        )
+        .await?;
+        let items: &[Value] = decoded.as_array().map_or(&[], Vec::as_slice);
+        let total = total_vehicles(items)?;
+        if !items.is_empty() && items.len() as i128 >= total {
+            return items.iter().map(parse_model).collect();
+        }
+        if total <= page_size {
+            return Err(Error::api(
+                ErrorKind::BydApiError,
+                format!(
+                    "{PAGED_ENDPOINT} returned {} of {total} vehicles",
+                    items.len()
+                ),
+                "incomplete_list",
+                PAGED_ENDPOINT,
+            ));
+        }
+        page_size = total;
+    }
+}
+
 /// Fetches a shared guest's grant in detail. The reply's `data` object
 /// holds the grant; its `empowerControlPwdStatus` sits beside it.
 pub async fn fetch_empower_detail_by_vin<E: Env>(
@@ -224,6 +296,13 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
             run_trace(
                 &scenario,
                 fetch_vehicle_list(scenario.context()),
+                |vehicles| dump_all(&vehicles),
+            )
+        }),
+        "api.vehicle.fetch_paged_vehicle_list" => Scenario::from_args(args).and_then(|scenario| {
+            run_trace(
+                &scenario,
+                fetch_paged_vehicle_list(scenario.context()),
                 |vehicles| dump_all(&vehicles),
             )
         }),

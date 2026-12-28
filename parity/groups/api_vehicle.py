@@ -1,11 +1,11 @@
-"""pybyd/_api/vehicle.py: fetch_vehicle_list compared by trace."""
+"""pybyd/_api/vehicle.py: the vehicle lists and a guest's grant, compared by trace."""
 
 from __future__ import annotations
 
 from pybyd._api import vehicle
 from pybyd.models.vehicle import Vehicle
 
-from parity.api_support import flow_oracle, ok_reply, scenario
+from parity.api_support import error_reply, flow_oracle, ok_reply, scenario
 from parity.flow_cases import (
     code_replies,
     corpus,
@@ -26,6 +26,7 @@ from parity.groups.config import SAMPLE_SESSION
 group = Group("api_vehicle", crate="client")
 
 flow_oracle(group, "api.vehicle.fetch_vehicle_list", dumped(vehicle.fetch_vehicle_list))
+flow_oracle(group, "api.vehicle.fetch_paged_vehicle_list", dumped(vehicle.fetch_paged_vehicle_list))
 flow_oracle(group, "api.vehicle.fetch_empower_detail_by_vin", dumped(vehicle.fetch_empower_detail_by_vin))
 
 EMPOWER = "api.vehicle.fetch_empower_detail_by_vin"
@@ -67,6 +68,61 @@ LISTS = [
     [{"vin": "TESTVIN0000000001", "totalMileage": "abc"}],
     [{"vin": "TESTVIN0000000001"}, {"vin": None}, {"vin": ""}, {"vin": "--"}],
 ]
+
+
+PAGED = "api.vehicle.fetch_paged_vehicle_list"
+#: Values of ``totalVehicle`` around a page of two cars: missing, falsy, every
+#: way ``int()`` reads or refuses a value, and more cars than the page holds.
+#: (A float past ``i128`` is left out: openbyd's page size is an ``i128``.)
+TOTALS = [
+    None, 0, "", "0", False, True, 1, 2, "2", " 2 ", "+2", "0_2", "\u0662", 2.9, 3, "3", -1, "-7", 150, 151, "151", 180, 1e20,
+    2**64, "2.0", "x", "--", [], [1], {}, {"a": 1},
+]
+
+
+def page(count: int, total=None, **extra) -> list[dict]:
+    """``count`` cars as the paged list has them, each repeating the account's ``total``."""
+    cars = [{"vin": f"TESTVIN{n:010d}", "modelName": "SEAL", "empowerType": 2, **extra} for n in range(1, count + 1)]
+    return [car if total is None else {**car, "totalVehicle": total} for car in cars]
+
+
+def paged_scripts():
+    """Replies of the paged list: complete, growing to the account's total, incomplete, not a list of cars."""
+    for total in TOTALS:
+        yield [ok_reply(SAMPLE_SESSION, page(2, total))]
+        # A second, bigger page: complete, one short, and empty.
+        yield [ok_reply(SAMPLE_SESSION, page(2, total)), ok_reply(SAMPLE_SESSION, page(3, 3))]
+    grown = ok_reply(SAMPLE_SESSION, page(150, 153))
+    yield [grown, ok_reply(SAMPLE_SESSION, page(153, 153))]
+    yield [grown, ok_reply(SAMPLE_SESSION, page(150, 153))]
+    yield [grown, ok_reply(SAMPLE_SESSION, page(153, 160)), ok_reply(SAMPLE_SESSION, page(160, 160))]
+    yield [grown, ok_reply(SAMPLE_SESSION, [])]
+    yield [grown, error_reply("1001")]
+    yield [grown]
+    # Only the first car's total counts, and only an object has one.
+    yield [ok_reply(SAMPLE_SESSION, [*page(1, 2), *page(1, 9)])]
+    yield [ok_reply(SAMPLE_SESSION, [*page(1), *page(1, 9)])]
+
+
+@group.recorded
+def recorded_paged():
+    yield from token_recorded(PAGED, [{}], shape_replies(SAMPLE_SESSION, LISTS) + code_replies(), SAMPLE_SESSION)
+    for replies in paged_scripts():
+        yield PAGED, scenario(replies=replies)
+
+
+def random_page(rng):
+    """Some cars, mostly with a total near their number or past the page size."""
+    if rng.random() < 0.15:
+        return rng.choice(LISTS)
+    count = rng.choice([0, 1, 2, 3, 5])
+    total = rng.choice([count, count, str(count), count + 1, count - 1, 151, "160", rng.choice(TOTALS)])
+    return page(count, total, **rng.choice([{}, {"energyType": "2"}, {"totalMileage": rng.choice(["5.5", "abc", None])}]))
+
+
+@group.fuzz
+def fuzz_paged(rng):
+    yield from token_fuzz(rng, PAGED, lambda rng: {}, random_page)
 
 
 @group.recorded

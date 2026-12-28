@@ -25,6 +25,7 @@ from parity.api_support import (
     ok_reply,
     raw_reply,
     sealed_reply,
+    slow_reply,
     transport_error,
 )
 from parity.framework import Group, random_text
@@ -240,6 +241,7 @@ def recorded():
     )
     yield from refresh_and_clock_cases()
     yield from busy_session_cases()
+    yield from paged_list_cases()
 
 
 REFRESHABLE = {**LIVE_SESSION, "refresh_token": "REFRESH-synthetic"}
@@ -345,6 +347,81 @@ def busy_session_cases():
     yield "client.get_vehicles", client_case(state=logged_in(), replies=[error_reply("1008")])
     yield call, client_case(state=logged_in(), setup=[{"method": "async_close"}], vins=[VIN])
     yield call, client_case(replies=[*login_replies(), error_reply("1008"), VEHICLES], vins=[VIN])
+
+
+#: The full list as the cloud gives up on it, and the paged list's reply:
+#: fewer fields, and the account's total on every car.
+TIMED_OUT = slow_reply(error_reply("1001"), 32.0)
+PAGED_OWNER = {"vin": VIN, "modelName": "SEAL 2", "empowerType": 2, "totalVehicle": 1}
+FULL_CAR = {**OWNER, "energyType": "2", "vehicleFunLearnInfo": {"otaUpgrade": 1}, "empowerId": 7, "autoPlate": "OLD"}
+
+
+def paged_list_cases():
+    """pyBYD #134 (test_paged_vehicle_list): a full list that times out in the cloud is replaced by the paged one."""
+
+    def case(replies, state=None, **extra):
+        return "client.get_vehicles", client_case(state=state or logged_in(), replies=replies, **extra)
+
+    paged = ok_reply(SAMPLE_SESSION, [PAGED_OWNER])
+    yield case([TIMED_OUT, paged])
+    # How long the 1001 took decides, to the second; another code never does.
+    for seconds in [0.0, 1.0, 19.5, 20.0, 20.5]:
+        yield case([slow_reply(error_reply("1001"), seconds), paged])
+    for code in ["1005", "1002", "1008", "9999", 1001, "1001 "]:
+        yield case([slow_reply(error_reply(code), 32.0), paged, paged])
+    yield case([slow_reply(transport_error(504), 32.0), paged])
+    yield case([slow_reply(ok_reply(SAMPLE_SESSION, [OWNER]), 32.0), paged])
+    # A rejected login is 1001 too.
+    yield case([slow_reply(login_reply(code="1001"), 32.0), paged], state=logged_in(session=OLD_SESSION))
+    # The time counts from the call, a login in front of the list included.
+    yield case([slow_reply(login_reply(), 15.0), broker_reply(), slow_reply(error_reply("1001"), 6.0), paged],
+               state=logged_in(session=OLD_SESSION))
+    # The paged list fails, or is incomplete: the full list's error.
+    for failure in [error_reply("1007"), error_reply("1001"), error_reply("1008"), transport_error(500), raw_reply({"code": "0"}),
+                    ok_reply(SAMPLE_SESSION, []), ok_reply(SAMPLE_SESSION, [{**PAGED_OWNER, "totalVehicle": 2}]),
+                    sealed_reply(SAMPLE_SESSION, "{")]:
+        yield case([TIMED_OUT, failure])
+    # What is not a pyBYD error is not replaced.
+    for broken in [[5], [{**PAGED_OWNER, "totalVehicle": "x"}], [{**PAGED_OWNER, "totalMileage": "abc"}]]:
+        yield case([TIMED_OUT, ok_reply(SAMPLE_SESSION, broken)])
+    yield case([TIMED_OUT])
+    # The session dies in between: logged in again, or reported as such.
+    yield case([TIMED_OUT, error_reply("1002"), *login_replies(), paged])
+    yield case([TIMED_OUT, error_reply("1011"), login_reply(code="1")])
+    yield case([TIMED_OUT, error_reply("1002"), *login_replies(), error_reply("1002")])
+    # Details an earlier full list had are kept, also by the next fallback; the paged entry wins otherwise.
+    known = logged_in(vehicles=[FULL_CAR])
+    both = ok_reply(SAMPLE_SESSION, [{**PAGED_OWNER, "totalVehicle": 2}, {"vin": VIN2, "totalVehicle": 2}])
+    yield case([TIMED_OUT, paged], state=known)
+    yield case([TIMED_OUT, both], state=known)
+    yield case([TIMED_OUT, ok_reply(SAMPLE_SESSION, [{**PAGED_OWNER, "vin": ""}])], state=known)
+    yield case([ok_reply(SAMPLE_SESSION, [FULL_CAR]), TIMED_OUT, paged, TIMED_OUT, both],
+               setup=[{"method": "get_vehicles"}, {"method": "get_vehicles"}])
+    # A first guess of the guest map never overrides what is known.
+    yield case([TIMED_OUT, paged], state=logged_in(vehicles=[FULL_CAR], guest_vins={VIN: False}))
+
+
+def random_paged_case(rng) -> dict:
+    """``get_vehicles`` with a slow full list, most often a timed out one."""
+    cars = [{"vin": vin, "modelName": random_text(rng, 5), **rng.choice([{}, {"energyType": "1"}, {"empowerType": -1}])}
+            for vin in rng.sample([VIN, VIN2, "TESTVIN0000000003", ""], rng.randint(0, 3))]
+    total = rng.choice([len(cars), len(cars), len(cars) + 1, 151])
+    paged = ok_reply(SAMPLE_SESSION, [{**car, "totalVehicle": total} for car in cars])
+    first = slow_reply(rng.choice([error_reply("1001"), error_reply("1001"), error_reply("1008"), transport_error(504)]),
+                       rng.choice([32.0, 32.0, 25.5, 19.0, 0.5]))
+    rest = [rng.choice([paged, paged, paged, error_reply(rng.choice(["1002", "1007", "1001"])), *login_replies()])
+            for _ in range(rng.randint(1, 4))]
+    vehicles = [car for car in [FULL_CAR, SHARED] if rng.random() < 0.6]
+    return client_case(
+        state=logged_in(vehicles=vehicles, session=rng.choice([LIVE_SESSION, REFRESHABLE])),
+        replies=[first, *rest], seed=random_text(rng, 6), callbacks=False,
+    )
+
+
+@group.fuzz
+def fuzz_paged_list(rng):
+    while True:
+        yield "client.get_vehicles", random_paged_case(rng)
 
 
 @group.fuzz

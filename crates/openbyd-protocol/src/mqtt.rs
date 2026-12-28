@@ -101,6 +101,23 @@ impl BydModel for MqttEvent {
 /// The broker port when the address names none.
 pub const DEFAULT_BROKER_PORT: u64 = 8883;
 
+/// Brokers whose certificate BYD let expire (pyBYD's `_EXPIRED_CERT_BROKERS`).
+const EXPIRED_CERT_BROKERS: [&str; 1] = ["nxmqoversea-tr.byd.auto"];
+
+/// Whether a connection to the broker `host` ignores that its certificate
+/// has expired, and trusts the certificate's own root (the decision in
+/// pyBYD's `_build_tls_context`).
+///
+/// BYD never renewed the certificate on the Turkish broker: it ran out on
+/// 2025-10-20, and its chain ends in a root that newer certificate stores
+/// have dropped. Chain and host name are checked for every broker, this one
+/// included.
+pub fn ignores_certificate_expiry(host: &str) -> bool {
+    EXPIRED_CERT_BROKERS
+        .iter()
+        .any(|broker| broker.eq_ignore_ascii_case(host))
+}
+
 /// Splits the broker address the API returns (`emqBorker`) into host and
 /// port, as pyBYD's `_parse_broker`: a scheme and a path are dropped, and
 /// the port defaults to 8883.
@@ -686,6 +703,9 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
             let (host, port) = parse_broker(args.str("raw_broker")?)?;
             Ok(json!([host, port]))
         })(),
+        "mqtt.build_tls_context" => args
+            .str("host")
+            .map(|host| json!({"ignores_expiry": ignores_certificate_expiry(host)})),
         "mqtt.build_client_id" => {
             config_argument(&args).map(|config| json!(build_client_id(&config)))
         }
@@ -718,6 +738,21 @@ fn hex_argument(text: &str) -> Result<Vec<u8>, ParityError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expiry_is_only_ignored_for_the_turkish_broker() {
+        assert!(ignores_certificate_expiry("nxmqoversea-tr.byd.auto"));
+        assert!(ignores_certificate_expiry("NXMQOVERSEA-TR.byd.auto"));
+        for other in [
+            "",
+            "nxmqoversea-au.byd.auto",
+            "nxmqoversea-tr.byd.auto.example.com",
+            "x.nxmqoversea-tr.byd.auto",
+            "nxmqoversea-tr.byd.auto.",
+        ] {
+            assert!(!ignores_certificate_expiry(other), "{other}");
+        }
+    }
 
     #[test]
     fn broker_addresses() {

@@ -1,4 +1,4 @@
-{"group": "error", "upstream_commit": "0dd6e1263a0e7a66b773a8b2e29edcb58655077b", "cases": [
+{"group": "error", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
 {"call":"error.issubclass","args":{"child":"BydError","parent":"BydError"},"ok":true},
 {"call":"error.issubclass","args":{"child":"BydError","parent":"BydCryptoError"},"ok":false},
 {"call":"error.issubclass","args":{"child":"BydError","parent":"BangcleError"},"ok":false},

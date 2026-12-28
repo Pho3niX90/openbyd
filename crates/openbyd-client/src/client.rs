@@ -527,6 +527,11 @@ impl Default for ChargePollSettings {
 pub const BUSY_PROBE_COOLDOWN_S: f64 = 60.0;
 /// How long after a recovery that a 1008 probe triggered no probe runs (seconds).
 pub const BUSY_REAUTH_COOLDOWN_S: f64 = 600.0;
+/// How long the full vehicle list must have taken (seconds) for a 1001 to
+/// mean the cloud gave up on it, which it does after about 32 s on accounts
+/// with 100 or more cars. A quicker 1001 is something else (pyBYD's
+/// `_VEHICLE_LIST_TIMEOUT_S`).
+pub const VEHICLE_LIST_TIMEOUT_S: f64 = 20.0;
 
 // ---------------------------------------------------------------------------
 // The observed environment
@@ -1239,8 +1244,26 @@ impl<E: ClientEnv> BydClient<E> {
 
     /// The account's vehicles. Refreshes the metadata cache and seeds the
     /// guest map for VINs it does not know yet (pyBYD's `get_vehicles`).
+    ///
+    /// When the full list times out in the cloud, as it does on accounts with
+    /// 100 or more cars, the paged list is used instead. Its entries lack, for
+    /// example, `energy_type` and `vehicle_fun_learn_info`, unless an earlier
+    /// full list had them.
     pub async fn get_vehicles(&self) -> Result<Vec<Vehicle>, Error> {
-        let vehicles = authed!(self, |cx| vehicle::fetch_vehicle_list(cx))?;
+        let started = self.inner.env.monotonic();
+        let vehicles = match authed!(self, |cx| vehicle::fetch_vehicle_list(cx)) {
+            Ok(vehicles) => vehicles,
+            // A rejected login is 1001 too, and a quick 1001 is something else.
+            Err(error)
+                if error.is_a(ErrorKind::BydApiError)
+                    && !error.is_a(ErrorKind::BydAuthenticationError)
+                    && error.code() == "1001"
+                    && self.inner.env.monotonic() - started >= VEHICLE_LIST_TIMEOUT_S =>
+            {
+                self.paged_vehicles(error).await?
+            }
+            Err(error) => return Err(error),
+        };
         let mut state = self.state();
         state.vehicles.clear();
         for vehicle in vehicles.iter().filter(|vehicle| !vehicle.vin.is_empty()) {
@@ -1254,6 +1277,37 @@ impl<E: ClientEnv> BydClient<E> {
             state.guest_setdefault(&vehicle.vin, guest);
         }
         Ok(vehicles)
+    }
+
+    /// The paged vehicle list, each car completed with what the cached entry
+    /// knows, or `full_list_error` when that list fails too (pyBYD's
+    /// `_paged_vehicles`). A rejected login or session is reported as such.
+    async fn paged_vehicles(&self, full_list_error: Error) -> Result<Vec<Vehicle>, Error> {
+        log::debug!("Full vehicle list timed out, using the paged list");
+        let vehicles = match authed!(self, |cx| vehicle::fetch_paged_vehicle_list(cx)) {
+            Ok(vehicles) => vehicles,
+            Err(error)
+                if error.is_a(ErrorKind::BydError)
+                    && !error.is_a(ErrorKind::BydAuthenticationError) =>
+            {
+                log::debug!("Paged vehicle list failed: {error}");
+                return Err(full_list_error);
+            }
+            Err(error) => return Err(error),
+        };
+        let state = self.state();
+        vehicles
+            .into_iter()
+            .map(|vehicle| match state.vehicle(&vehicle.vin) {
+                // {**known[v.vin].raw, **v.raw}
+                Some(known) => {
+                    let mut raw = known.raw.clone();
+                    raw.extend(vehicle.raw);
+                    parse_model(&Value::Object(raw))
+                }
+                None => Ok(vehicle),
+            })
+            .collect()
     }
 
     /// Caches metadata for `vin` as if the vehicle list had returned it, so

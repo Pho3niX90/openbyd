@@ -1,7 +1,7 @@
 """Benchmark VehicleRealtimeData in Rust, through Python, and over localhost.
 
 Build the release extension with parity/dev_install.py first. Set CARGO_TARGET_DIR
-before running. The built-in corpus supplies the synthetic cases and the fake
+before running. The built-in corpus supplies the model cases and the fake
 server reply. Each --corpus adds a read-only input to the model benchmark.
 The JSON contains only case shapes, timing samples and run metadata.
 """
@@ -473,9 +473,9 @@ def main() -> int:
         document["rust"] = rust_runs(args.json.parent, len(synthetic))
         report_rust(document["rust"])
 
-    print("\nTiming the synthetic model corpus.", flush=True)
+    print("\nTiming the built-in model corpus.", flush=True)
     document["synthetic"] = model_group(synthetic, args.repeats, args.seconds)
-    report_models("Level 2 · Synthetic model corpus", document["synthetic"], None)
+    report_models("Level 2 · Built-in model corpus", document["synthetic"], None)
     headline_row = next(row for row in document["synthetic"]["rows"] if row["headline"] and row["context"] == "default")
     headline_s = headline_row.get("implementations", {}).get(OPENBYD, {}).get("s_per_call", {}).get("median")
 

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import secrets
+import ssl
 import sys
 from typing import Any
 
@@ -155,8 +156,9 @@ async def _run() -> None:
         def ack(self, _client: Any, _userdata: Any, _mid: int, reasons: list, _properties: Any) -> None:
             loop.call_soon_threadsafe(subscriptions.put_nowait, bool(reasons) and all(not code.is_failure for code in reasons))
 
-        def tls_set(self, *args: Any, **kwargs: Any) -> None:
-            super().tls_set(ca_certs=os.environ["SSL_CERT_FILE"])
+        def tls_set_context(self, context: ssl.SSLContext) -> None:
+            context.load_verify_locations(os.environ["SSL_CERT_FILE"])
+            super().tls_set_context(context)
 
         def _handle_on_message(self, message: mqtt.MQTTMessage) -> None:
             super()._handle_on_message(message)

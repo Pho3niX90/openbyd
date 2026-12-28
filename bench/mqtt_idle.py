@@ -10,10 +10,10 @@ client process's resident memory, thread count and CPU from outside.
 
 pyBYD always verifies the broker's certificate against the system's certificate store, and the
 test broker's certificate is made for the run. So that it can connect, this benchmark patches
-paho's ``tls_set`` **inside the pyBYD worker process only** to turn certificate verification off
-(``cert_reqs=CERT_NONE`` and ``tls_insecure_set(True)``). The openbyd example does the same with a
-verifier that accepts any certificate. Nothing else is changed, and nothing outside this benchmark
-is affected.
+paho's ``tls_set_context`` **inside the pyBYD worker process only** to turn certificate verification
+off (``verify_mode = CERT_NONE`` and ``check_hostname = False``). The openbyd example does the same
+with a verifier that accepts any certificate. Nothing else is changed, and nothing outside this
+benchmark is affected.
 
 Run ``python bench/mqtt_idle.py --help``. ``--quick`` is a smoke test.
 """
@@ -63,14 +63,15 @@ def python_worker(args: argparse.Namespace) -> None:
     import paho.mqtt.client as mqtt
     from pybyd._mqtt import BydMqttRuntime, MqttBootstrap
 
-    original = mqtt.Client.tls_set
+    original = mqtt.Client.tls_set_context
 
-    def tls_set_without_verification(self: Any, *_args: Any, **_kwargs: Any) -> None:
-        original(self, cert_reqs=ssl.CERT_NONE)
-        self.tls_insecure_set(True)
+    def without_verification(self: Any, context: ssl.SSLContext) -> None:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        original(self, context)
 
     # Benchmark only: the test broker's certificate is not in the system's store.
-    mqtt.Client.tls_set = tls_set_without_verification  # type: ignore[method-assign]
+    mqtt.Client.tls_set_context = without_verification  # type: ignore[method-assign]
 
     print("READY", flush=True)
     if sys.stdin.readline().strip() != "go":

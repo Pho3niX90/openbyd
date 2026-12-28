@@ -166,7 +166,7 @@ def render_mqtt(result: dict[str, Any]) -> list[str]:
     lines += [
         "N connections to the TLS test broker (a separate process), each subscribed to its own topic, then idle "
         f"({result['settings']['idle_window_s']} s window after {result['settings']['settle_s']} s to settle, keepalive "
-        f"{result['settings']['keepalive_s']} s). **Certificate verification is off on both sides** (pyBYD's paho `tls_set` is "
+        f"{result['settings']['keepalive_s']} s). **Certificate verification is off on both sides** (pyBYD's paho `tls_set_context` is "
         "patched in the benchmark's worker process only). Memory per connection is the idle resident size minus the size "
         "before connecting, over N; threads are those added by the connections.",
         "",

@@ -205,7 +205,7 @@ Each account logs in, lists its vehicles and runs 5 poll cycles (realtime, GPS, 
 
 Run on 2026-11-19T21:29:28+02:00. AMD Ryzen 9 5900X 12-Core Processor, 24 logical cores, 63.9 GiB, Windows-11-10.0.26200-SP0; Python 3.12.13, rustc 1.100.0 (0ef1bc386 2026-11-09). openbyd commit `7104731ad4`; pyBYD commit `2c3d80648e`.
 
-N connections to the TLS test broker (a separate process), each subscribed to its own topic, then idle (5.0 s window after 3.0 s to settle, keepalive 120 s). **Certificate verification is off on both sides** (pyBYD's paho `tls_set` is patched in the benchmark's worker process only). Memory per connection is the idle resident size minus the size before connecting, over N; threads are those added by the connections.
+N connections to the TLS test broker (a separate process), each subscribed to its own topic, then idle (5.0 s window after 3.0 s to settle, keepalive 120 s). **Certificate verification is off on both sides** (pyBYD's paho `tls_set_context` is patched in the benchmark's worker process only). Memory per connection is the idle resident size minus the size before connecting, over N; threads are those added by the connections.
 
 | Implementation | Connections | Memory / connection | Idle RSS | Peak RSS | Threads (idle) | Threads added | Idle CPU | Connected |
 |---|---|---|---|---|---|---|---|---|
@@ -317,7 +317,7 @@ Derived figures: **CPU ms per poll cycle** is the run's CPU over `N x K` (it inc
 
 *What does a connected-but-idle account cost?* N connections to the TLS test broker (the `mqtt_idle broker` example, a process of its own), each subscribed to its own topic and then idle for a settling time, then a 5 s window. Reported: resident memory per connection (idle resident size minus the size before connecting, over N), the threads added, the CPU used in the window, and whether the broker saw N open connections and N subscriptions (otherwise the run fails). openbyd: N `MqttRuntime`s on one tokio runtime (`mqtt_idle client`). pyBYD: N `BydMqttRuntime`s, each with its own paho client and network thread, N = 200 only.
 
-**Certificate verification is off on both sides.** pyBYD always uses TLS with the system's certificates and the test broker's certificate is made for the run, so the pyBYD worker patches paho's `Client.tls_set` (in that process only) to use `cert_reqs=CERT_NONE` and `tls_insecure_set(True)`. The openbyd example installs a certificate verifier that accepts anything. Both sides still do the full TLS handshake and encrypt the connection; neither checks a chain.
+**Certificate verification is off on both sides.** pyBYD always uses TLS with the system's certificates and the test broker's certificate is made for the run, so the pyBYD worker patches paho's `Client.tls_set_context` (in that process only) to set `verify_mode = CERT_NONE` and `check_hostname = False`. The openbyd example installs a certificate verifier that accepts anything. Both sides still do the full TLS handshake and encrypt the connection; neither checks a chain.
 
 ### Replay (`replay_worker.py`)
 

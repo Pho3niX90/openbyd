@@ -12,9 +12,12 @@
 
 use serde_json::{Map, Value, json};
 
+pub mod clock;
+
 use crate::aes::{aes_decrypt_utf8, aes_encrypt_hex, is_python_space};
 use crate::api::common::random_hex;
 use crate::config::BydConfig;
+use crate::constants::SERVER_TIME_DIFF_CODES;
 use crate::error::{Error, ErrorKind, raise_for_code};
 use crate::hashing::{compute_checkcode, md5_hex, pwd_login_key, sha1_mixed};
 use crate::models::token::AuthToken;
@@ -100,10 +103,12 @@ pub fn build_login_request(
     .expect("the login key is always 16 bytes of hex");
 
     let mut sign_fields = inner;
+    if !config.app_name.is_empty() {
+        sign_fields.insert("appName".into(), json!(&config.app_name));
+    }
     insert_all(
         &mut sign_fields,
         &[
-            ("appName", &config.app_name),
             ("countryCode", &config.country_code),
             ("functionType", "pwdLogin"),
             ("identifier", &config.username),
@@ -115,10 +120,12 @@ pub fn build_login_request(
     let sign = sha1_mixed(&build_sign_string(&sign_fields, &md5_hex(&config.password)));
 
     let mut outer = Map::new();
+    if !config.app_name.is_empty() {
+        outer.insert("appName".into(), json!(&config.app_name));
+    }
     insert_all(
         &mut outer,
         &[
-            ("appName", &config.app_name),
             ("countryCode", &config.country_code),
             ("encryData", &encry_data),
             ("functionType", "pwdLogin"),
@@ -171,13 +178,23 @@ pub fn parse_login_response(outer_response: &Value, password: &str) -> Result<Au
     let response = outer_response
         .as_object()
         .ok_or_else(|| not_a_dict("login response"))?;
-    let code = response.get("code").unwrap_or(&Value::Null);
-    if py_str(code) != "0" {
+    // `str(outer_response.get("code", ""))`: a missing code is "", a null one "None".
+    let code = response.get("code").map(py_str).unwrap_or_default();
+    if code != "0" {
         let message = response.get("message").map(py_str).unwrap_or_default();
+        if SERVER_TIME_DIFF_CODES.contains(&code.as_str()) {
+            return Err(Error::api(
+                ErrorKind::BydServerTimeError,
+                format!("Login failed: code={code} message={message}"),
+                code,
+                LOGIN_ENDPOINT,
+            ));
+        }
+        let shown = py_str(response.get("code").unwrap_or(&Value::Null));
         return Err(Error::api(
             ErrorKind::BydAuthenticationError,
-            format!("Login failed: code={} message={message}", py_str(code)),
-            response.get("code").map(py_str).unwrap_or_default(),
+            format!("Login failed: code={shown} message={message}"),
+            code,
             LOGIN_ENDPOINT,
         ));
     }
@@ -214,18 +231,33 @@ pub fn parse_login_response(outer_response: &Value, password: &str) -> Result<Au
             user_id,
             sign_token,
             encry_token,
+            refresh_token: login_refresh_token(&inner, token),
             raw: token.clone(),
         }),
         _ => Err(auth_error("Login response missing token fields")),
     }
 }
 
+/// The refresh token a login reply carries: `newTokens.refreshToken` when
+/// set, else `token.refreshToken`, else empty.
+fn login_refresh_token(inner: &Value, token: &Map<String, Value>) -> String {
+    let set = |object: Option<&Map<String, Value>>| {
+        object
+            .and_then(|object| object.get("refreshToken"))
+            .filter(|value| truthy(value))
+            .map(py_str)
+    };
+    set(inner.get("newTokens").and_then(Value::as_object))
+        .or_else(|| set(Some(token)))
+        .unwrap_or_default()
+}
+
 /// The signed outer payload of a request made with a session, as pyBYD's
 /// `build_token_outer_envelope`. Returns the payload and the content key
 /// that decrypts the reply's `respondData`.
 ///
-/// `user_type` is sent *and signed* when given (`"1"` for a guest
-/// account): the cloud answers 1007 to an unsigned one.
+/// `user_type` is sent *and signed* when given (`"0"` for an owner, `"1"`
+/// for a guest): the cloud answers 1007 to an unsigned one.
 pub fn build_token_outer_envelope(
     config: &BydConfig,
     session: &Session,
@@ -448,6 +480,49 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         "envelope.build_token_outer_envelope" => {
             token_envelope_call(&args).map(|(outer, key)| json!([outer, key]))
         }
+        "envelope.sync_clock_from_header" => (|| {
+            let header = match args.value("date_header") {
+                Value::Null => None,
+                _ => Some(args.str("date_header")?),
+            };
+            let int = |name: &str| {
+                args.value(name)
+                    .as_i64()
+                    .ok_or_else(|| ParityError::bad_arguments(format!("{name} must be an integer")))
+            };
+            clock::sync_clock_from_header(header, int("now_ms")?, int("offset_ms")?)
+                .map(|offset| json!(offset))
+                .map_err(|_| {
+                    ParityError::new("OverflowError", "a number in the Date header overflows")
+                })
+        })(),
+        "envelope.post_secure_clock" => (|| {
+            let header = match args.value("date_header") {
+                Value::Null => None,
+                _ => Some(args.str("date_header")?),
+            };
+            let int = |name: &str| {
+                args.value(name)
+                    .as_i64()
+                    .ok_or_else(|| ParityError::bad_arguments(format!("{name} must be an integer")))
+            };
+            let offset = clock::sync_clock_from_header(header, int("now_ms")?, int("offset_ms")?)
+                .map_err(|_| {
+                ParityError::new("OverflowError", "a number in the Date header overflows")
+            })?;
+            let mut outcome = Map::new();
+            match decode_response_body("/app/x", status_argument(&args)?, args.str("text")?) {
+                Ok(result) => {
+                    outcome.insert("result".into(), result);
+                }
+                Err(error) if error.is_a(ErrorKind::BydError) => {
+                    outcome.insert("error".into(), json!(error.class_name()));
+                }
+                Err(error) => return Err(error.into()),
+            }
+            outcome.insert("offset_ms".into(), json!(offset));
+            Ok(Value::Object(outcome))
+        })(),
         "envelope.request_headers" => Ok(Value::Object(
             REQUEST_HEADERS
                 .iter()
@@ -547,7 +622,13 @@ mod tests {
     fn login_round_trip() {
         let config = BydConfig::new("user@example.com", "pa$$ \"wörd\" 🚗");
         let outer = build_login_request(&config, 1_700_000_000_000, &[7; 16], 1_700_000_000_005);
-        assert_eq!(outer["appName"], "pyBYD+0.0.86");
+        assert!(!outer.contains_key("appName"));
+        let mut with_app = config.clone();
+        with_app.app_name = "custom-app".into();
+        let outer_with_app =
+            build_login_request(&with_app, 1_700_000_000_000, &[7; 16], 1_700_000_000_005);
+        assert_eq!(outer_with_app["appName"], "custom-app");
+        assert_ne!(outer_with_app["sign"], outer["sign"]);
         assert!(encode_request_body(&outer).starts_with("{\"request\": \"F"));
         let token = json!({"userId": 5, "signToken": "s", "encryToken": "e"});
         let respond = aes_encrypt_hex(
@@ -614,5 +695,24 @@ mod tests {
             decode_respond_data("/e", &json!({"respondData": ""}), &key).unwrap(),
             json!({})
         );
+    }
+
+    #[test]
+    fn owner_sends_signed_user_type_zero() {
+        let config = BydConfig::new("user@example.com", "p");
+        let session = Session::new("42", "sign", "encry", 0.0, 1.0);
+        let inner = crate::api::common::build_inner_base(
+            &config,
+            1,
+            &[1; 16],
+            Some("TESTVIN0000000001"),
+            None,
+        );
+        let (owner_outer, _) =
+            build_token_outer_envelope(&config, &session, &inner, 1, Some("0"), 2);
+        let (plain_outer, _) = build_token_outer_envelope(&config, &session, &inner, 1, None, 2);
+        assert_eq!(owner_outer["userType"], "0");
+        assert!(!plain_outer.contains_key("userType"));
+        assert_ne!(owner_outer["sign"], plain_outer["sign"]);
     }
 }

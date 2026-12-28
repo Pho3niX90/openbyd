@@ -18,9 +18,9 @@ use crate::pyjson::{float_repr, int_literal, py_float_from_str, py_int_from_str,
 /// The `imei_md5` placeholder that tells the config to derive it from the username.
 pub const ZERO_IMEI_MD5: &str = "00000000000000000000000000000000";
 
-/// The login request's `appName` that pyBYD sends at the pinned commit:
-/// `pyBYD+` and the package version without its dev suffix.
-pub const DEFAULT_APP_NAME: &str = "pyBYD+0.0.86";
+/// The login request's `appName`. Empty by default: BYD's overseas auth
+/// servers reject `pwdLogin` requests that carry `appName` with code `1033`.
+pub const DEFAULT_APP_NAME: &str = "";
 
 /// Device identity fields sent with every request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,8 +262,8 @@ impl BydConfig {
             country_code: "NL".into(),
             language: "en".into(),
             time_zone: "Europe/Amsterdam".into(),
-            app_version: "3.5.1".into(),
-            app_inner_version: "351".into(),
+            app_version: "3.6.0".into(),
+            app_inner_version: "363".into(),
             soft_type: "0".into(),
             tbox_version: "3".into(),
             is_auto: "1".into(),
@@ -644,7 +644,7 @@ mod tests {
         let config = BydConfig::new(" user@example.com ", "secret");
         assert_eq!(config.username, "user@example.com");
         assert_eq!(config.device.imei_md5, md5_hex("user@example.com"));
-        assert_eq!(config.app_name, "pyBYD+0.0.86");
+        assert_eq!(config.app_name, "");
         let shown = format!("{config:?}");
         assert!(!shown.contains("secret"));
         let mut with_pin = config.clone();

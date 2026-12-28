@@ -31,6 +31,20 @@ NESTED = {"code": "door/window", "functionName": "门窗", "functionNo": "1002",
                                       "cfFixedSecondLevelList": [{"code": "deep", "functionNo": "99999999"}]}]}
 
 
+# getLatestConfig of a Song Plus DM-i (BR), whose trunk opens and closes remotely (pyBYD #129).
+SONG_PLUS = [
+    "1007", "1008", "1012", "1013", "10130001", "10130002", "10130003", "1014", "1016", "1001", "1002", "10020001",
+    "10020002", "10020003", "10020004", "10020005", "1003", "10030001", "10030002", "10030004", "10030005", "1004",
+    "10040001", "1005", "1006",
+]
+TRUNK_LEARN_INFO: list[Any] = [
+    None, {}, {"trunkLearnInfo": 1}, {"trunkLearnInfo": 1, "openWindowLearnInfo": 0, "openWindow499LearnInfo": 1},
+    {"trunkLearnInfo": 0}, {"trunkLearnInfo": -1}, {"trunkLearnInfo": None}, {"trunkLearnInfo": True},
+    {"trunkLearnInfo": 0.5}, {"trunkLearnInfo": ""}, {"trunkLearnInfo": "1"}, {"trunkLearnInfo": [1]},
+    {"openWindowLearnInfo": 1},
+]
+
+
 def latest(function_nos: list[str], **extra: Any) -> dict[str, Any]:
     """A latest-config reply listing these functionNos (as the upstream tests build it)."""
     return {"cfFixedList": [{"functionNo": function_no} for function_no in function_nos], **extra}
@@ -96,15 +110,28 @@ def _report(capabilities: VehicleCapabilities) -> dict[str, Any]:
             "supported_summary": list(capabilities.supported_summary())}
 
 
-@group.oracle("models.latest_config.VehicleCapabilities.from_latest_config")
-def from_latest_config(vin: str, latest: Any) -> dict[str, Any]:
-    capabilities = VehicleCapabilities.from_latest_config(vin, VehicleLatestConfig.model_validate(latest))
+@group.oracle("models.latest_config.VehicleCapabilities.from_latest_config", errors=(ValueError, TypeError))
+def from_latest_config(vin: str, latest: Any, learn_info: Any = None) -> dict[str, Any]:
+    capabilities = VehicleCapabilities.from_latest_config(vin, VehicleLatestConfig.model_validate(latest),
+                                                          learn_info=learn_info)
     return {"dump": jsonable(capabilities.model_dump(mode="json")), **_report(capabilities)}
 
 
 @group.oracle("models.latest_config.VehicleCapabilities.unknown")
 def unknown(vin: str, reason: str) -> Any:
     return jsonable(VehicleCapabilities.unknown(vin, reason=reason).model_dump(mode="json"))
+
+
+@group.oracle("models.latest_config.VehicleCapabilities.with_guest_permissions")
+def with_guest_permissions(raw: Any, context: Any, is_shared: bool, granted_codes: list[str] | None) -> Any:
+    capabilities = VehicleCapabilities.model_validate(raw, context=context)
+    codes = None if granted_codes is None else frozenset(granted_codes)
+    return jsonable(capabilities.with_guest_permissions(is_shared=is_shared, granted_codes=codes).model_dump(mode="json"))
+
+
+#: Grants that switch each group of flags off, or none.
+GRANTED_CODES: list[Any] = [None, [], ["21"], ["31"], ["41"], ["43"], ["2", "21", "4", "41"], ["21", "31", "41", "43"],
+                            ["1001"], ["2101"]]
 
 
 @group.oracle("models.latest_config.VehicleCapabilities.feature_report")
@@ -143,12 +170,23 @@ def recorded() -> Iterator[Case]:
     yield "models.latest_config.VehicleCapabilities.from_latest_config", {
         "vin": VIN, "latest": {"cfFixedList": [NESTED, NODE, NESTED], "raw": {"a": 1}}}
     yield "models.latest_config.VehicleCapabilities.from_latest_config", {"vin": VIN, "latest": {"cfFixedList": 5}}
+    # tests/test_trunk_fallback.py: the trunk node with learn info stands in for the two commands.
+    for function_nos in (SONG_PLUS, [*SONG_PLUS, "1020"], [*SONG_PLUS, "1021"], ["1005"], ["10020003"], []):
+        for learn_info in TRUNK_LEARN_INFO:
+            yield "models.latest_config.VehicleCapabilities.from_latest_config", {
+                "vin": VIN, "latest": latest(function_nos), "learn_info": learn_info}
     for vin in VINS:
         for reason in ["unavailable", "", "--", "timeout", "比亚迪"]:
             yield "models.latest_config.VehicleCapabilities.unknown", {"vin": vin, "reason": reason}
     for raw in [{}, {"lock": True, "unlock": False}, {key: True for key in [spec.key for spec in FEATURE_REGISTRY]},
                 {"lock": "yes", "unlock": 0, "carOn": "--"}, {"lock": 2}]:
         yield "models.latest_config.VehicleCapabilities.feature_report", {"raw": raw, "context": None}
+    every = {key: True for key in [spec.key for spec in FEATURE_REGISTRY]}
+    for raw in [every, {}, {"vin": VIN, "lock": None, "location": True, "raw": {"a": 1}}]:
+        for codes in GRANTED_CODES:
+            for shared in [True, False]:
+                yield "models.latest_config.VehicleCapabilities.with_guest_permissions", {
+                    "raw": raw, "context": None, "is_shared": shared, "granted_codes": codes}
 
 
 def _random_latest(rng: random.Random) -> Any:
@@ -173,6 +211,8 @@ def fuzz(rng: random.Random) -> Iterator[Case]:
         if roll < 0.4:
             args = {"vin": rng.choice(VINS + [random_text(rng, 17)]), "latest": _random_latest(rng)}
             call = "models.latest_config.VehicleCapabilities.from_latest_config"
+            if rng.random() < 0.5:
+                args["learn_info"] = rng.choice(TRUNK_LEARN_INFO)
         elif roll < 0.55:
             call, args = "models.latest_config.normalize_code", {"code": random_text(rng, 20)}
         elif roll < 0.65:
@@ -181,6 +221,10 @@ def fuzz(rng: random.Random) -> Iterator[Case]:
         elif roll < 0.8:
             call, args = "models.latest_config.VehicleCapabilities.feature_report", {"raw": CAPS_CASES.fuzz(rng),
                                                                                      "context": None}
+        elif roll < 0.85:
+            call = "models.latest_config.VehicleCapabilities.with_guest_permissions"
+            args = {"raw": CAPS_CASES.fuzz(rng), "context": None, "is_shared": rng.random() < 0.8,
+                    "granted_codes": rng.choice(GRANTED_CODES)}
         elif roll < 0.9:
             call, args = "models.latest_config.LatestConfigFunction.iter_flat", {"raw": FUNCTION_CASES.fuzz(rng),
                                                                                  "context": None}

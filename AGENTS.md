@@ -1,6 +1,6 @@
 # openbyd
 
-openbyd is a Rust port of [pyBYD](https://github.com/jkaberg/pyBYD), an unofficial client for the BYD overseas app API, with Python bindings. pyBYD is the reference: openbyd must behave the same, and every ported piece is tested against it. The people who use it run long-lived services that poll and command real cars.
+openbyd is a Rust port of [pyBYD](https://github.com/jkaberg/pyBYD), an unofficial client for the BYD overseas app API, with bindings for Python, TypeScript, Java and Kotlin, and C#. pyBYD is the reference: openbyd must behave the same, and every ported piece is tested against it. The people who use it run long-lived services that poll and command real cars.
 
 This file applies to people and to coding agents. Read it before changing anything.
 
@@ -20,11 +20,11 @@ The repository is public. Test data is synthetic: `TESTVIN0000000001`, `user@exa
 
 ### 4. Fast, and never blocking the caller
 
-openbyd exists because pyBYD's cipher held the event loop for about 130 ms per request. `openbyd-protocol` does no I/O, and nothing in `openbyd-client` blocks the executor. The Python bindings release the GIL around work done in Rust. Measure before and after when you touch the cipher, signing or model parsing.
+openbyd began because pyBYD's cipher held the event loop for about 130 ms per request (a millisecond or two since pyBYD 0.0.86). `openbyd-protocol` does no I/O, and nothing in `openbyd-client` blocks the executor. The Python bindings release the GIL around work done in Rust. Measure before and after when you touch the cipher, signing or model parsing.
 
 ### 5. One contract for every binding
 
-A model serialises to exactly what pyBYD's `model_dump(mode="json")` gives for the same input. That JSON is the compatibility contract for the Rust crates, the Python package and the command-line tool. A binding adds no behaviour of its own.
+A model serialises to exactly what pyBYD's `model_dump(mode="json")` gives for the same input. That JSON is the compatibility contract for the Rust crates, the package of every language and the command-line tool. A binding adds no behaviour of its own.
 
 ## How we like to work
 
@@ -40,7 +40,7 @@ Much of the work is done by several agents at once. See [Working in parallel](#w
 
 - **you** means whoever is reading this file and changing openbyd.
 - **we** and **maintainers** mean the people who own this repository.
-- **upstream** and **the reference** mean pyBYD at the commit in `parity/UPSTREAM_COMMIT`. Not a newer commit and not an older one.
+- **upstream** and **the reference** mean pyBYD at the commit in `parity/UPSTREAM_COMMIT`, fetched from the repository in `parity/UPSTREAM_REPO`. Not a newer commit and not an older one. That commit is **the pin**.
 - **parity call** means a ported function reached by name, taking and returning JSON. Its **call name** follows the pyBYD file, such as `hashing.md5_hex`.
 - **oracle** means the Python function that says what pyBYD answers for a call.
 - **group** means one module in `parity/groups/`: the oracles for one pyBYD file and the cases to try.
@@ -50,14 +50,14 @@ Much of the work is done by several agents at once. See [Working in parallel](#w
 - **trace** means what a flow did against a script: every post and sleep, the result, and the session's guest state afterwards.
 - **`Env`** means everything a flow may touch outside itself: the clock, randomness, sleeping and the HTTP post.
 - **surface audit** means the check that every public pyBYD symbol has a parity call (`parity/surface.py`).
-- **binding** means a way to call the Rust core from elsewhere: the Python package and the command-line tool.
+- **binding** means a way to call the Rust core from another language: the Python, TypeScript, Java and Kotlin, and C# packages.
 
 ## The four ways to hurt yourself
 
 1. **Talking to BYD.** Never log in to a BYD account or send anything to BYD's servers unless the maintainer asks for it in this conversation. In some regions a new login ends the account's other sessions, so one test login can log a running service out. A command acts on a real car.
 2. **Recording from the wrong pyBYD.** `parity/generate.py` records whatever the installed pyBYD answers and stamps the file with the pinned commit without comparing the two. Before you record, `pip freeze` must show `pybyd @ git+...@<the commit in parity/UPSTREAM_COMMIT>`. Never edit a vector by hand, and never re-record a vector or loosen an oracle to make a test pass.
-3. **Committing real data.** A captured reply holds a VIN, a location and tokens. Scrub it before it enters the worktree, not before the commit, and do not count on `python/tests/test_corpus.py` to catch what you missed.
-4. **Pushing a `v*` tag.** It publishes to PyPI, and a published version can never be replaced or reused. Never tag unless the maintainer asks. See [Releasing](docs/release.md).
+3. **Committing real data.** A captured reply holds a VIN, a location and tokens, and its times and odometer say when a car was driven. Scrub it before it enters the worktree, not before the commit, move the times and the odometer by a constant, and do not count on `python/tests/test_corpus.py` to catch what you missed.
+4. **Pushing a `v*` tag.** It publishes to PyPI, npm, Maven Central and NuGet, and a published version can never be replaced or reused. Never tag unless the maintainer asks. See [Releasing](docs/release.md).
 
 ## Done means every layer
 
@@ -68,9 +68,9 @@ The most common defect in a port is a function that matches pyBYD on the inputs 
 - **Oracle and cases.** The group has an oracle for it, a recorded source and a fuzz source.
 - **Awkward inputs.** The cases reach empty values, missing keys, wrong types, sentinels (`""`, `"--"`, `-1`, `NaN`), numbers as strings, non-ASCII text and very large values. Fuzz sources generate these on purpose.
 - **Errors.** Where pyBYD raises, openbyd fails with the same class name. For a flow, every code it maps and every way out of its loops has a case.
-- **Vectors.** You recorded your own groups, and `python parity/generate.py --check` is clean.
+- **Vectors.** You recorded your own groups, and `python parity/generate.py --check` is clean. Without group names it checks every group, which matters after a change to `parity/corpus/`: several groups build their cases from it.
 - **Surface audit.** `python parity/surface.py` no longer lists the symbol. A symbol left out on purpose is in `parity/surface_exceptions.py` with its reason.
-- **Bindings.** What a caller could do with pyBYD, they can reach from `python/openbyd`, with a typed stub in `_native.pyi`. Or you say why not.
+- **Bindings.** What a caller could do with pyBYD, they can reach from `python/openbyd`, with a typed stub in `_native.pyi`, and from the other languages through `openbyd-host` and `bindings/spec.py` ([rules](#the-other-languages-bindings)). `python bindings/generate.py --check` is clean. Or you say why not.
 - **Unit tests.** Anything parity cannot reach has one: error paths, argument checks, private helpers.
 - **Docs.** The README's status table is still true, and no existing guidance became wrong. Apply the [documentation rules](#documentation) before adding anything.
 
@@ -84,12 +84,13 @@ You need a Rust toolchain and Python 3.11 or newer.
 python scripts/setup_worktree.py
 ```
 
-It makes `.venv`, installs maturin, pytest and pyBYD at the pinned commit, and builds the extension into it. It is safe to run again, and it is what to run after `parity/UPSTREAM_COMMIT` changes. In Par3 it runs by itself when a worktree is created (`par3.json`): while `.t3/setup-running` exists, wait for it instead of installing anything yourself. It ends with `.t3/setup-done` or `.t3/setup-failed`, which holds the error.
+It makes `.venv`, installs maturin, pytest and pyBYD at the pinned commit, and builds the extension into it. It is safe to run again, and it is what to run after `parity/UPSTREAM_COMMIT` changes. It writes a virtual environment and a release build, about half a gigabyte, into the checkout; `CARGO_TARGET_DIR` moves the build. Par3 offers it as "Setup Worktree" (`par3.json`). While `.t3/setup-running` exists it is at work: wait for it instead of installing anything yourself. It ends with `.t3/setup-done` or `.t3/setup-failed`, which holds the error.
 
 To read pyBYD's source, check the pinned commit out next to this repository:
 
 ```sh
 git clone https://github.com/jkaberg/pyBYD ../pybyd-ref
+git -C ../pybyd-ref fetch "$(cat parity/UPSTREAM_REPO)" "$(cat parity/UPSTREAM_COMMIT)"
 git -C ../pybyd-ref checkout "$(cat parity/UPSTREAM_COMMIT)"
 ```
 
@@ -106,19 +107,23 @@ pytest                                        # Python tests, including random c
 OPENBYD_FUZZ=5000 OPENBYD_PARITY_SEED=x pytest python/tests/test_parity.py   # a longer, different random run
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all --check
-cargo llvm-cov --workspace --exclude openbyd-py --summary-only   # line coverage
+cargo llvm-cov --workspace --exclude openbyd-py --exclude openbyd-node --summary-only   # line coverage
+python bindings/generate.py                   # write the bindings' typed layers (needs the pinned pyBYD)
+python bindings/generate.py --check           # fail if any generated file is out of date
 ```
+
+Each binding's own build and tests are in [`bindings/README.md`](bindings/README.md).
 
 - While you iterate, run one thing: `cargo test -p <crate> <name>` or `pytest python/tests/test_parity.py -k <group>`.
 - `pytest` tests the installed extension, not your source tree. After a Rust change, run `python parity/dev_install.py` first or you are testing the old build.
 - Do not use `maturin develop`. It writes the compiled module into `python/openbyd/`.
-- Before you hand work over, run the Rust tests, `generate.py --check`, `pytest`, clippy and the format check. CI runs the same, plus coverage and a random run with a fresh seed.
+- Before you hand work over, run the Rust tests, both `generate.py --check` commands, `pytest`, clippy and the format check. CI runs the same, plus coverage, the Node, JVM and .NET packages' tests, and a random run with a fresh seed.
 - A failure in a random run is real even when the default seed passes. Reproduce it with the seed CI printed.
 
 ## Tests
 
 - Everything is covered by tests. New code needs parity cases, and unit tests for anything parity cannot reach.
-- Line coverage of `openbyd-crypto` and `openbyd-protocol` stays at or above 90%, and so does `python/openbyd`. CI enforces both. Keep `openbyd-client` there too.
+- Line coverage of the Rust crates (without `openbyd-py` and `openbyd-node`) stays at or above 90%, and so does `python/openbyd`. CI enforces both. Hold each crate to it, not only the total.
 - Tests never contact BYD. Flows run against the scripted environment (`openbyd_client::scripted`); anything that needs a socket uses the fake server (`openbyd_client::testing`).
 - Extend before you add. When a group or a test table already covers the behaviour, add a case there.
 - A flow's test does not sleep or read the wall clock. Its time comes from the script.
@@ -166,20 +171,38 @@ Beside the real entry points, every ported function answers a parity call. [Pari
 | `crates/openbyd-cli` | The `openbyd` command-line tool. |
 | `crates/openbyd-py` | Python bindings, imported as `openbyd._native`. |
 | `python/openbyd` | The Python package. |
+| `crates/openbyd-host` | The client by method name, with JSON in and out: the one layer the other languages' bindings share. |
+| `crates/openbyd-node`, `crates/openbyd-capi` | `openbyd-host` as a Node add-on, and as a C library (`include/openbyd.h`) for the JVM and .NET. |
+| `bindings/` | The TypeScript, Java and Kotlin, and C# packages (`node/`, `jvm/`, `dotnet/`), and what generates their typed layers: `spec.py`, `generate.py`, `gen/`. See [`bindings/README.md`](bindings/README.md). |
 | `python/tests` | Python tests, including the live comparison with pyBYD. |
+| `examples/` | A small program in each language, runnable against the fake server. The Rust one is `crates/openbyd-client/examples/quickstart.rs`. |
 | `parity/` | The parity framework, the groups, the vector generator and the surface audit. `corpus/` holds scrubbed sample payloads. |
 | `crates/*/tests/vectors` | Recorded pyBYD answers: `openbyd-protocol`'s for pure calls, `openbyd-client`'s for flows. |
+| `bench/` | Benchmarks against pyBYD, and the replay of recorded scenarios. See [`bench/README.md`](bench/README.md). |
 | `docs/` | [Index](docs/README.md). |
+
+Where pyBYD does arithmetic on a datetime in a time zone (a daily plan's next run), openbyd uses the [`wallclock`](https://github.com/Pho3niX90/wallclock) crate, which follows Python's `datetime` and `zoneinfo` and is tested against CPython in its own repository.
 
 ## Taste
 
-- No `unsafe`. The workspace forbids it outside the Python bindings.
+- No `unsafe`. The workspace forbids it outside the crates that cross into another language (`openbyd-py`, `openbyd-node`, `openbyd-capi`).
 - Complexity belongs at the edge. The protocol crate stays pure, flows stay a straight transcription of pyBYD, and the transports carry the awkward parts.
 - Mirror pyBYD's names (`get_vehicle_realtime`, `VehicleRealtimeData`, field names in snake_case).
 - Read the clock and draw random values where pyBYD does, in the same order. A flow calls `env.now_ms()` wherever pyBYD calls `time.time()`.
 - Field order is dump order. A struct's fields are in pyBYD's declaration order.
 - Default to no comment. Write one for a constraint, an upstream quirk or an invariant the code cannot show.
 - Add a dependency only when the standard library and what is already in the workspace cannot do the job, and say so in your hand-over.
+
+## The other languages' bindings
+
+TypeScript, Java and Kotlin, and C# share one layer, `openbyd-host`, and each has a typed layer generated from `bindings/spec.py` and from pyBYD's own models. [`bindings/README.md`](bindings/README.md) describes it. The rules:
+
+- **Nothing language-specific goes into `openbyd-host`, and no client logic goes into a binding.** A binding loads the native library, names methods, converts JSON to its types and runs callbacks on its own threads. If two bindings need the same behaviour, it belongs in `openbyd-host`.
+- **A new or changed method is three steps:** the arm in `crates/openbyd-host/src/client.rs` (and its name in `ASYNC_METHODS` or `SYNC_METHODS`), its description in `bindings/spec.py`, then `python bindings/generate.py`. `cargo test -p openbyd-host --all-features` fails when the two disagree.
+- **Never edit a generated file** (`bindings/node/src/generated`, `bindings/jvm/src/generated`, `bindings/dotnet/OpenByd/Generated`). Change the spec or the emitter in `bindings/gen/` and regenerate. CI runs `generate.py --check`.
+- **The shapes of pyBYD's models are never written by hand.** They are read from the pyBYD installed, so the published types move with `parity/UPSTREAM_COMMIT`.
+- **Every package keeps its three kinds of test:** the client end to end against the fake server and the test broker (`openbyd_host::testing`), the recorded vectors through its native library, and every recorded pyBYD model dump read into its types.
+- **A package's version is the workspace's.** `generate.py` fails when `package.json`, `pom.xml` or `OpenByd.csproj` says otherwise.
 
 ## Working in parallel
 
@@ -199,8 +222,13 @@ One coordinator hands out the work, merges the branches and runs the full verifi
 
 When pyBYD moves:
 
-1. Put the new commit in `parity/UPSTREAM_COMMIT` and install it (`python scripts/setup_worktree.py`).
-2. Run `python parity/generate.py`. Changed vector files show what upstream changed in existing behaviour.
+1. Put the new commit in `parity/UPSTREAM_COMMIT` (and its repository in `parity/UPSTREAM_REPO`, if that changes) and install it (`python scripts/setup_worktree.py`).
+2. Run `python parity/generate.py` and `python parity/gen_bangcle_vectors.py`. Changed vector files show what upstream changed in existing behaviour.
 3. Run `pytest python/tests/test_surface.py`. It fails for every public pyBYD model, endpoint or client method that has no parity entry yet.
-4. Port until `cargo test` and `pytest` pass. Read the upstream commits (`git log <old>..<new>` in the reference checkout) to see intent, and port their tests too.
-5. Anything that changes how a command is sent to a car gets a human review before release.
+4. Run `python bindings/generate.py`. The other languages' types follow the new models; a new client method also needs its lines in `openbyd-host` and `bindings/spec.py`.
+5. Port until `cargo test`, `pytest` and the bindings' tests pass. Read the upstream commits (`git log <old>..<new>` in the reference checkout) to see intent, and port their tests too.
+6. Anything that changes how a command is sent to a car gets a human review before release.
+
+### Where the pin points
+
+Normally the repository is pyBYD's own and the commit is on its main branch. When openbyd ports pull requests pyBYD has not merged yet, the commit is a merge of pyBYD's main and those pull requests, pushed to a fork as the branch `openbyd-combined`, and `parity/UPSTREAM_REPO` names the fork. Push pyBYD's latest release tag to the fork as well: pyBYD takes its version from the nearest tag and sends it to BYD in `appName`, so without the tag every recorded request differs. Say which pull requests the merge holds in the commit that moves the pin. When pyBYD merges them, move the pin back to a commit on its main and put pyBYD's own URL back in `parity/UPSTREAM_REPO`; the upstream watch does both in the pull request it opens. If pyBYD's main moves while one of them is still open, the upstream watch fails and says so: merge main into `openbyd-combined` and move the pin to the new merge.

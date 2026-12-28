@@ -43,9 +43,9 @@ On failure `"error": {"class", "code", "endpoint", "status_code"}` replaces `"re
 
 pyBYD's side runs the real function with `transport.post_secure` replaced by the script and `time.time`, `time.monotonic`, `secrets.token_hex` and `asyncio.sleep` patched, without an event loop. Both sides follow the same rules:
 
-- the wall clock is `now_ms` plus the total time slept so far (`now_ms + int(slept * 1000)`; Python's `time.time()` returns it plus half a millisecond, so `int(time.time() * 1000)` is exact); the monotonic clock is `now_ms / 1000 + slept`;
+- the wall clock is `now_ms` plus the total time slept so far, the time replies took included (`now_ms + int(slept * 1000)`; Python's `time.time()` returns it plus half a millisecond, so `int(time.time() * 1000)` is exact); the monotonic clock is `now_ms / 1000 + slept`;
 - the n-th random value (from 0) is `MD5("<seed>:<n>")`;
-- a reply is `{"reply": <the decoded outer reply>}` or `{"transport_error": {"status_code": ...}}`; `ok_reply` encrypts `respondData` with the session's content key when the case is built, so vectors are self-contained;
+- a reply is `{"reply": <the decoded outer reply>}` or `{"transport_error": {"status_code": ...}}`; `ok_reply` encrypts `respondData` with the session's content key when the case is built, so vectors are self-contained. Either may carry `"took"`, the seconds the request took (`slow_reply`), for a flow that treats a slow answer differently;
 - a request with no reply left fails with `ScriptExhausted`, which no pyBYD `except` catches;
 - a flow that waits on anything else (a real future) is a test bug, reported as `Stalled`.
 

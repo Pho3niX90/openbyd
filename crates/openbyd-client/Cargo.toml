@@ -11,11 +11,21 @@ exclude = ["tests/"]
 
 [features]
 # The fake BYD server (`openbyd_client::testing`) for tests, bindings and benchmarks.
-testing = ["dep:openbyd-crypto", "hyper/server", "tokio/net"]
+# Also the TLS MQTT test broker (`openbyd_client::testing::broker`).
+testing = [
+    "dep:openbyd-crypto",
+    "dep:bytes",
+    "dep:rcgen",
+    "dep:tokio-rustls",
+    "hyper/server",
+    "tokio/net",
+    "tokio/io-util",
+]
 
 [dependencies]
 openbyd-protocol.workspace = true
 openbyd-crypto = { workspace = true, optional = true }
+wallclock.workspace = true
 serde_json.workspace = true
 log = "0.4"
 tokio = { version = "1", default-features = false, features = ["rt", "time", "sync", "macros"] }
@@ -29,8 +39,14 @@ hyper = { version = "1", default-features = false, features = ["client", "http1"
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12", "ring", "webpki-roots"] }
 hyper-util = { version = "0.1", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 # MQTT push channel (`mqtt.rs`): MQTT v5 with the platform's root certificates, as paho uses.
-rumqttc = { version = "0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+# rumqttc-next, the maintained fork of rumqttc (bytebeamio/rumqtt has had no release since
+# 0.25.1 and still pins the vulnerable rustls-webpki 0.102). Pinned: bump it deliberately.
+rumqttc = { package = "rumqttc-v5-next", version = "=0.34.0", default-features = false, features = ["use-rustls-no-provider"] }
 rustls-native-certs = "0.8"
+# The test broker (feature `testing`).
+bytes = { version = "1", optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"], optional = true }
 
 [dev-dependencies]
 bytes = "1"
@@ -41,3 +57,22 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 
 [lints]
 workspace = true
+
+# Benchmark helpers (see `bench/`): the fake server and the TLS test broker as processes of their
+# own, and the clients the benchmarks measure.
+[[example]]
+name = "fake_server"
+required-features = ["testing"]
+
+[[example]]
+name = "load"
+
+[[example]]
+name = "mqtt_idle"
+required-features = ["testing"]
+
+# The fake server and broker answering a scenario file on a replay clock
+# (`bench/replay/SCENARIO.md`).
+[[example]]
+name = "replay_server"
+required-features = ["testing"]

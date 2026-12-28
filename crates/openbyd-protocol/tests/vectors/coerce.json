@@ -1,4 +1,4 @@
-{"group": "coerce", "upstream_commit": "2c3d80648e8eeec50cd4f68f603abd3a01010fef", "cases": [
+{"group": "coerce", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
 {"call":"coerce.int","args":{"value":0},"ok":0},
 {"call":"coerce.float","args":{"value":0},"ok":0.0},
 {"call":"coerce.str","args":{"value":0},"error":"ValidationError"},

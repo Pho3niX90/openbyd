@@ -17,14 +17,14 @@ env:
   # Whether the surface audit fails (test_surface.py) when a pyBYD symbol has
   # no parity call. "0" while the port is in progress: the gap is reported and
   # the test skips. Switch to "1" once the port is complete.
-  OPENBYD_SURFACE_STRICT: "0"
+  OPENBYD_SURFACE_STRICT: "1"
 
 jobs:
   rust:
     name: Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -37,7 +37,7 @@ jobs:
     name: Rust coverage (at least 90% of lines)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
@@ -46,12 +46,13 @@ jobs:
         with:
           tool: cargo-llvm-cov
       - name: Run the tests with coverage
-        run: cargo llvm-cov --workspace --exclude openbyd-py --all-features --no-report
+        # The Python extension and the Node add-on are tested from their own languages.
+        run: cargo llvm-cov --workspace --exclude openbyd-py --exclude openbyd-node --all-features --no-report
       - name: Write the lcov file
         run: cargo llvm-cov report --lcov --output-path lcov.info
       - name: Per-file summary, and the 90% gate
         run: cargo llvm-cov report --summary-only --fail-under-lines 90
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: rust-lcov
@@ -62,22 +63,29 @@ jobs:
     name: Parity with pyBYD
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: |
             pyproject.toml
             parity/UPSTREAM_COMMIT
+            parity/UPSTREAM_REPO
       - name: Install openbyd and the pinned pyBYD
         run: |
           python -m pip install --upgrade pip
-          pip install . pytest pytest-cov "pybyd @ git+https://github.com/jkaberg/pyBYD@$(cat parity/UPSTREAM_COMMIT)"
+          # SQLAlchemy is only for the tests of the replay exporter's database statements.
+          pip install maturin pytest pytest-cov pytest-asyncio sqlalchemy psutil "pybyd @ git+$(cat parity/UPSTREAM_REPO)@$(cat parity/UPSTREAM_COMMIT)"
+          # Built with the `testing` feature, so the tests that need the fake
+          # BYD server run here. Released wheels are built without it.
+          python parity/dev_install.py
       - name: Recorded vectors are what pyBYD answers
         run: python parity/generate.py --check
+      - name: The other languages' typed layers are what pyBYD's models give
+        run: python bindings/generate.py --check
       - name: Surface audit report
         run: |
           python parity/surface.py
@@ -93,25 +101,138 @@ jobs:
           echo "Seed: $OPENBYD_PARITY_SEED, cases per group: $OPENBYD_FUZZ"
           echo "To reproduce: OPENBYD_FUZZ=$OPENBYD_FUZZ OPENBYD_PARITY_SEED=$OPENBYD_PARITY_SEED pytest python/tests/test_parity.py"
           pytest -v python/tests/test_parity.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: python-coverage
           path: coverage.xml
           if-no-files-found: ignore
 
+  oldest-python:
+    # The extension is one abi3 wheel for Python 3.11 and later, and 3.11
+    # differs where it matters to the bindings: its garbage collector runs
+    # inside an allocation, which later versions defer.
+    name: Tests on Python 3.11
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            parity/UPSTREAM_COMMIT
+            parity/UPSTREAM_REPO
+      - name: Install openbyd and the pinned pyBYD
+        run: |
+          python -m pip install --upgrade pip
+          pip install maturin pytest pytest-cov pytest-asyncio psutil "pybyd @ git+$(cat parity/UPSTREAM_REPO)@$(cat parity/UPSTREAM_COMMIT)"
+          python parity/dev_install.py
+      - name: Tests
+        run: pytest -v
+
+  node:
+    # The npm package: the add-on built with the fake server, then the
+    # package's own tests (end to end, the recorded vectors, every recorded
+    # model dump against the published types, and the types themselves).
+    name: Node package (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: 22 }
+          - { os: ubuntu-latest, node: 24 }
+          - { os: windows-latest, node: 22 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: bindings/node/package-lock.json
+      - name: Build the add-on and test the package
+        working-directory: bindings/node
+        run: |
+          npm ci
+          npm run build:native -- --debug --testing
+          npm test
+
+  jvm:
+    # The Maven package, for Java and Kotlin, on the oldest JDK it supports
+    # and on a current one.
+    name: Java and Kotlin package (${{ matrix.os }}, JDK ${{ matrix.java }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, java: 17 }
+          - { os: ubuntu-latest, java: 25 }
+          - { os: windows-latest, java: 21 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+          cache-dependency-path: bindings/jvm/pom.xml
+      - name: Build the C library with the fake server
+        run: cargo build -p openbyd-capi --features testing
+      - name: Test the package
+        working-directory: bindings/jvm
+        run: mvn --batch-mode --quiet test
+
+  dotnet:
+    # The NuGet package. The library targets .NET 8; its tests run on .NET 9.
+    name: .NET package (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+      - name: Build the C library with the fake server
+        run: cargo build -p openbyd-capi --features testing
+      - name: Test the package
+        working-directory: bindings/dotnet
+        run: dotnet test
+
   wheel:
     name: Linux wheel (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        target: [x86_64, aarch64]
+        include:
+          - { target: x86_64, manylinux: auto }
+          # The TLS library's assembly needs a newer cross compiler than the
+          # manylinux2014 image has for ARM.
+          - { target: aarch64, manylinux: "2_28" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: PyO3/maturin-action@v1
         with:
           target: ${{ matrix.target }}
-          manylinux: auto
+          manylinux: ${{ matrix.manylinux }}
           args: --release --out dist
       - name: Install the wheel in the image the backend runs on
         if: matrix.target == 'x86_64'
@@ -120,7 +241,7 @@ jobs:
             pip install --no-cache-dir /src/dist/*.whl pytest &&
             cd /tmp && pytest -q -p no:cacheprovider /src/python/tests/test_vectors.py
           '
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: wheel-${{ matrix.target }}
           path: dist/*.whl

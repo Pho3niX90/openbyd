@@ -11,6 +11,8 @@ Each group supplies two kinds of case:
 - **Recorded cases** are a fixed list. `parity/generate.py` runs pyBYD on them and writes `crates/<crate>/tests/vectors/<group>.json`. The Rust tests replay that file without Python, so `cargo test` alone catches a regression.
 - **Fuzz cases** are random arguments from a seeded generator. `python/tests/test_parity.py` compares openbyd with the installed pyBYD on them. `OPENBYD_FUZZ` sets how many per group (300 by default) and `OPENBYD_PARITY_SEED` the seed.
 
+`crates/openbyd-crypto/tests/vectors/bangcle.json` is the exception: `parity/gen_bangcle_vectors.py` writes it, and it names the pin, so run that script when the pin moves.
+
 CI runs both, then a second random run seeded with the run id. A nightly job runs 50,000 cases per group and opens an issue when one differs.
 
 ## Call names
@@ -47,7 +49,7 @@ Functions that do I/O (`async def`) are ported in `openbyd-client` under the sam
 
 `parity/surface.py` walks the installed pyBYD and lists every public symbol that needs a parity call. `python/tests/test_surface.py` compares that list with the registered oracles. A pyBYD module that matches no naming rule stops the audit, so a new upstream module cannot be missed silently.
 
-While the port is in progress the audit reports the gap and skips. `OPENBYD_SURFACE_STRICT=1` makes it fail instead; CI switches to that once the port is complete.
+By default the audit reports a gap and skips. `OPENBYD_SURFACE_STRICT=1` makes it fail instead, and CI sets it: the port is complete, and a gap means pyBYD has something new.
 
 A symbol that is out of scope on purpose goes in `parity/surface_exceptions.py` with its reason. The audit fails when an entry there is no longer needed.
 

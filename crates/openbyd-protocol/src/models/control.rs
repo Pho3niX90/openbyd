@@ -19,11 +19,13 @@
 //! or from keyword arguments as JSON (`from_kwargs`), which accepts exactly
 //! what the Python constructor accepts, by field name or camelCase alias.
 
+use std::borrow::Cow;
+
 use indexmap::IndexMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use super::base::{self, BydModel, Fields, aliased, py_truthy, to_camel};
+use super::base::{self, BydModel, Fields, Plan, aliased, py_truthy, to_camel};
 use super::hvac::HvacStatus;
 use super::realtime::{SeatHeatVentState, StearingWheelHeat, VehicleRealtimeData};
 use crate::coerce::{self, Failures, IntEnum, StrEnum, ValidationError, py_decimal};
@@ -186,6 +188,31 @@ impl IntEnum for ControlState {
     }
 }
 
+impl RemoteControlRes {
+    /// The Python member name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "PENDING",
+            Self::Success => "SUCCESS",
+            Self::Failure => "FAILURE",
+            Self::SuccessAlt => "SUCCESS_ALT",
+        }
+    }
+}
+
+impl IntEnum for RemoteControlRes {
+    const MEMBERS: &'static [Self] = &[
+        Self::Pending,
+        Self::Success,
+        Self::Failure,
+        Self::SuccessAlt,
+    ];
+    const MISSING: Option<Self> = None;
+    fn value(self) -> i64 {
+        self as i64
+    }
+}
+
 /// Lifecycle state for deterministic command ACK correlation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CommandLifecycleStatus {
@@ -246,7 +273,7 @@ impl Serialize for CommandLifecycleStatus {
 
 /// What Python's `int(value)` does with a JSON value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PyIntOf {
+pub(crate) enum PyIntOf {
     /// An integer that fits `i64`.
     Int(i64),
     /// A valid integer outside `i64`.
@@ -287,7 +314,7 @@ fn python_int(value: &Value) -> PyIntOf {
 /// CPython's `int(str)`: non-ASCII decimal digits become ASCII, non-ASCII
 /// whitespace becomes a space, any other non-ASCII character fails, then
 /// ASCII whitespace is stripped and a base-10 literal must remain.
-fn python_int_text(text: &str) -> PyIntOf {
+pub(crate) fn python_int_text(text: &str) -> PyIntOf {
     let mut mapped = String::with_capacity(text.len());
     for c in text.chars() {
         if u32::from(c) < 0x7f {
@@ -374,6 +401,33 @@ pub struct RemoteControlResult {
     pub success: bool,
     /// Serial of the request this result belongs to.
     pub request_serial: Option<String>,
+    /// Battery-heat outcome code: `2` not needed, `6` conditions not met.
+    pub battery_heat_result: Option<i64>,
+    /// Text that goes with [`Self::battery_heat_result`].
+    pub battery_heat_result_message: Option<String>,
+    /// Battery temperature the cloud reported with the result.
+    pub battery_temperature: Option<i64>,
+    /// Expected heating time, in minutes.
+    pub expect_heat_minute: Option<i64>,
+    /// Heating time left, in minutes.
+    pub heat_surplus_minute: Option<i64>,
+    /// Battery heating status as sent.
+    pub heat_status: Option<i64>,
+    /// Whether the battery needs heating, as sent.
+    pub need_heat_index: Option<i64>,
+}
+
+/// Raw `res` values from BYD remote control polling and MQTT events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RemoteControlRes {
+    /// Command received, still running.
+    Pending = 1,
+    /// Success.
+    Success = 2,
+    /// Failure.
+    Failure = 3,
+    /// Success, as some commands report it.
+    SuccessAlt = 4,
 }
 
 /// `RemoteControlResult._normalize_shapes`.
@@ -381,9 +435,9 @@ pub struct RemoteControlResult {
 /// BYD's `res` field (from `/remoteControlResult` and MQTT acks) is mapped
 /// onto `controlState`: `1` is still running, `2` success, anything else a
 /// failure. The polled `{"controlState": 0/1/2}` shape gets `success` filled in.
-fn normalize_result_shapes(values: &Value) -> Result<Value, ValidationError> {
+fn normalize_result_shapes(values: &Value) -> Result<Cow<'_, Value>, ValidationError> {
     let Value::Object(values) = values else {
-        return Ok(values.clone());
+        return Ok(Cow::Borrowed(values));
     };
     let mut merged = values.clone();
     if merged.contains_key("res")
@@ -391,8 +445,13 @@ fn normalize_result_shapes(values: &Value) -> Result<Value, ValidationError> {
         && !merged.contains_key("control_state")
     {
         let state = match python_int(&merged["res"]) {
-            PyIntOf::Int(1) => ControlState::Pending,
-            PyIntOf::Int(2) => ControlState::Success,
+            PyIntOf::Int(res) if res == RemoteControlRes::Pending as i64 => ControlState::Pending,
+            PyIntOf::Int(res)
+                if res == RemoteControlRes::Success as i64
+                    || res == RemoteControlRes::SuccessAlt as i64 =>
+            {
+                ControlState::Success
+            }
             PyIntOf::Int(_) | PyIntOf::Big => ControlState::Failure,
             PyIntOf::ValueError => return Err(value_error()),
             PyIntOf::TypeError => return Err(type_error()),
@@ -401,6 +460,19 @@ fn normalize_result_shapes(values: &Value) -> Result<Value, ValidationError> {
         if !merged.contains_key("success") {
             merged.insert("success".to_owned(), json!(state == ControlState::Success));
         }
+    }
+    // Dedicated battery-heat polling can answer `res` 2 while carrying a
+    // business rejection in `batteryHeatResult` (2 = not needed, 6 =
+    // conditions not met): a failure, not a success. A value `int()` cannot
+    // read is ignored.
+    if let Some(heat_result) = merged.get("batteryHeatResult")
+        && matches!(python_int(heat_result), PyIntOf::Int(2 | 6))
+    {
+        merged.insert(
+            "controlState".to_owned(),
+            json!(ControlState::Failure as i64),
+        );
+        merged.insert("success".to_owned(), json!(false));
     }
     if merged.contains_key("controlState") && !merged.contains_key("success") {
         let state = match python_int(&merged["controlState"]) {
@@ -413,14 +485,18 @@ fn normalize_result_shapes(values: &Value) -> Result<Value, ValidationError> {
         merged.insert("controlState".to_owned(), json!(state as i64));
         merged.insert("success".to_owned(), json!(state == ControlState::Success));
     }
-    Ok(Value::Object(merged))
+    Ok(Cow::Owned(Value::Object(merged)))
 }
 
 impl BydModel for RemoteControlResult {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         let values = normalize_result_shapes(raw)?;
-        let values = base::clean_byd_values(&values, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             control_state: fields.get(
@@ -433,6 +509,13 @@ impl BydModel for RemoteControlResult {
                 aliased("request_serial", &["requestSerial"]),
                 coerce::string,
             ),
+            battery_heat_result: fields.opt("battery_heat_result", coerce::int),
+            battery_heat_result_message: fields.opt("battery_heat_result_message", coerce::string),
+            battery_temperature: fields.opt("battery_temperature", coerce::int),
+            expect_heat_minute: fields.opt("expect_heat_minute", coerce::int),
+            heat_surplus_minute: fields.opt("heat_surplus_minute", coerce::int),
+            heat_status: fields.opt("heat_status", coerce::int),
+            need_heat_index: fields.opt("need_heat_index", coerce::int),
         };
         fields.finish()?;
         Ok(model)
@@ -457,6 +540,10 @@ pub struct CommandAck {
 }
 
 impl BydModel for CommandAck {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         // _coerce_result: `result` is a string or None.
         let values = match raw {
@@ -467,12 +554,12 @@ impl BydModel for CommandAck {
             {
                 let mut values = values.clone();
                 values.insert("result".to_owned(), Value::Null);
-                Value::Object(values)
+                Cow::Owned(Value::Object(values))
             }
-            other => other.clone(),
+            other => Cow::Borrowed(other),
         };
-        let values = base::clean_byd_values(&values, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),
@@ -504,11 +591,15 @@ pub struct ChargeChangeResult {
 }
 
 impl BydModel for ChargeChangeResult {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         // `_capture_raw` stores a copy of the input as `raw` unless it has one,
         // which is what the base validator does anyway.
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),
@@ -558,9 +649,9 @@ impl CommandAckEvent {
 }
 
 /// `CommandAckEvent._normalize_shape`.
-fn normalize_ack_event(values: &Value) -> Result<Value, ValidationError> {
+fn normalize_ack_event(values: &Value) -> Result<Cow<'_, Value>, ValidationError> {
     let Value::Object(values) = values else {
-        return Ok(values.clone());
+        return Ok(Cow::Borrowed(values));
     };
     let mut merged = values.clone();
     let serial = request_serial_of(&merged);
@@ -593,14 +684,18 @@ fn normalize_ack_event(values: &Value) -> Result<Value, ValidationError> {
     merged.insert("result".to_owned(), result);
     merged.insert("success".to_owned(), json!(success));
     merged.insert("raw".to_owned(), raw);
-    Ok(Value::Object(merged))
+    Ok(Cow::Owned(Value::Object(merged)))
 }
 
 impl BydModel for CommandAckEvent {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         let values = normalize_ack_event(raw)?;
-        let values = base::clean_byd_values(&values, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),
@@ -644,9 +739,9 @@ pub struct CommandLifecycleEvent {
 }
 
 /// `CommandLifecycleEvent._normalize_shape`.
-fn normalize_lifecycle_event(values: &Value) -> Result<Value, ValidationError> {
+fn normalize_lifecycle_event(values: &Value) -> Result<Cow<'_, Value>, ValidationError> {
     let Value::Object(values) = values else {
-        return Ok(values.clone());
+        return Ok(Cow::Borrowed(values));
     };
     let mut merged = values.clone();
     let serial = request_serial_of(&merged);
@@ -665,14 +760,18 @@ fn normalize_lifecycle_event(values: &Value) -> Result<Value, ValidationError> {
     merged.insert("command".to_owned(), command);
     merged.insert("timestamp".to_owned(), timestamp);
     merged.insert("reason".to_owned(), reason);
-    Ok(Value::Object(merged))
+    Ok(Cow::Owned(Value::Object(merged)))
 }
 
 impl BydModel for CommandLifecycleEvent {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
         let values = normalize_lifecycle_event(raw)?;
-        let values = base::clean_byd_values(&values, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             status: fields.required("status", coerce::str_enum),
@@ -709,9 +808,13 @@ pub struct CommandAckDiagnostics {
 }
 
 impl BydModel for CommandAckDiagnostics {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             pending: fields.get("pending", 0, coerce::int),
@@ -739,6 +842,10 @@ pub struct VerifyControlPasswordResponse {
 }
 
 impl BydModel for VerifyControlPasswordResponse {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         // _coerce_ok: `ok` is a bool or None.
         let values = match raw {
@@ -749,12 +856,12 @@ impl BydModel for VerifyControlPasswordResponse {
             {
                 let mut values = values.clone();
                 values.insert("ok".to_owned(), Value::Null);
-                Value::Object(values)
+                Cow::Owned(Value::Object(values))
             }
-            other => other.clone(),
+            other => Cow::Borrowed(other),
         };
-        let values = base::clean_byd_values(&values, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),
@@ -973,6 +1080,11 @@ pub struct ClimateStartArgs {
     pub air_conditioning_mode: i64,
     /// Fan level, `>= 0`.
     pub wind_level: Option<i64>,
+    /// Airflow direction (see [`crate::models::hvac::HvacWindMode`]), `>= 0`. Not sent when `None`.
+    pub wind_mode: Option<i64>,
+    /// 1=fan only, 2=A/C on, `>= 0`. Not sent when `None`: a new start then turns
+    /// the A/C on, while a running session keeps its setting.
+    pub ac_switch: Option<i64>,
     /// OPENAIR operation: `None` starts a session, `"14"` adjusts the setpoint of a running one.
     pub air_set: Option<String>,
 }
@@ -989,6 +1101,8 @@ impl Default for ClimateStartArgs {
             air_accuracy: 1,
             air_conditioning_mode: 1,
             wind_level: None,
+            wind_mode: None,
+            ac_switch: None,
             air_set: None,
         }
     }
@@ -1033,6 +1147,12 @@ impl ClimateStartParams {
         if let Some(wind_level) = args.wind_level {
             check_bounds("wind_level", wind_level, Some(0), None, &mut failures);
         }
+        if let Some(wind_mode) = args.wind_mode {
+            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
+        }
+        if let Some(ac_switch) = args.ac_switch {
+            check_bounds("ac_switch", ac_switch, Some(0), None, &mut failures);
+        }
         failures.finish()?;
         check_temps(
             [args.temperature, args.copilot_temperature],
@@ -1054,6 +1174,8 @@ impl ClimateStartParams {
             air_accuracy: reader.get("air_accuracy", 1, bounded(Some(0), None)),
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
+            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
+            ac_switch: reader.opt("ac_switch", bounded(Some(0), None)),
             air_set: reader.opt("air_set", stripped),
         };
         reader.finish()?;
@@ -1081,6 +1203,8 @@ impl ClimateStartParams {
             ("air_accuracy", json!(args.air_accuracy)),
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
+            ("wind_mode", json!(args.wind_mode)),
+            ("ac_switch", json!(args.ac_switch)),
         ]
     }
 
@@ -1125,6 +1249,8 @@ pub struct ClimateScheduleArgs {
     pub air_conditioning_mode: i64,
     /// Fan level, `>= 0`.
     pub wind_level: Option<i64>,
+    /// Airflow direction, `>= 0`. Not sent when `None`.
+    pub wind_mode: Option<i64>,
     /// Not sent for schedules (only immediate mode sends `airSet`).
     pub air_set: Option<String>,
     /// Schedule booking ID (required for modify/remove), `>= 1`.
@@ -1133,8 +1259,6 @@ pub struct ClimateScheduleArgs {
     pub booking_time: Option<i64>,
     /// A/C switch (0=off, 1=on). Usually 0 for schedule creation.
     pub ac_switch: i64,
-    /// Fan mode (only included on create), `>= 0`.
-    pub wind_mode: Option<i64>,
 }
 
 impl Default for ClimateScheduleArgs {
@@ -1149,11 +1273,11 @@ impl Default for ClimateScheduleArgs {
             air_accuracy: 1,
             air_conditioning_mode: 1,
             wind_level: None,
+            wind_mode: None,
             air_set: None,
             booking_id: None,
             booking_time: None,
             ac_switch: 0,
-            wind_mode: None,
         }
     }
 }
@@ -1194,6 +1318,9 @@ impl ClimateScheduleParams {
         if let Some(wind_level) = args.wind_level {
             check_bounds("wind_level", wind_level, Some(0), None, &mut failures);
         }
+        if let Some(wind_mode) = args.wind_mode {
+            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
+        }
         if let Some(booking_id) = args.booking_id {
             check_bounds("booking_id", booking_id, Some(1), None, &mut failures);
         }
@@ -1201,9 +1328,6 @@ impl ClimateScheduleParams {
             check_bounds("booking_time", booking_time, Some(1), None, &mut failures);
         }
         check_bounds("ac_switch", args.ac_switch, Some(0), Some(1), &mut failures);
-        if let Some(wind_mode) = args.wind_mode {
-            check_bounds("wind_mode", wind_mode, Some(0), None, &mut failures);
-        }
         failures.finish()?;
         check_temps(
             [args.temperature, args.copilot_temperature],
@@ -1225,11 +1349,11 @@ impl ClimateScheduleParams {
             air_accuracy: reader.get("air_accuracy", 1, bounded(Some(0), None)),
             air_conditioning_mode: reader.get("air_conditioning_mode", 1, bounded(Some(0), None)),
             wind_level: reader.opt("wind_level", bounded(Some(0), None)),
+            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
+            ac_switch: reader.get("ac_switch", 0, bounded(Some(0), Some(1))),
             air_set: reader.opt("air_set", stripped),
             booking_id: reader.opt("booking_id", bounded(Some(1), None)),
             booking_time: reader.opt("booking_time", bounded(Some(1), None)),
-            ac_switch: reader.get("ac_switch", 0, bounded(Some(0), Some(1))),
-            wind_mode: reader.opt("wind_mode", bounded(Some(0), None)),
         };
         reader.finish()?;
         Self::new(args)
@@ -1255,10 +1379,10 @@ impl ClimateScheduleParams {
             ("air_accuracy", json!(args.air_accuracy)),
             ("air_conditioning_mode", json!(args.air_conditioning_mode)),
             ("wind_level", json!(args.wind_level)),
+            ("wind_mode", json!(args.wind_mode)),
+            ("ac_switch", json!(args.ac_switch)),
             ("booking_id", json!(args.booking_id)),
             ("booking_time", json!(args.booking_time)),
-            ("ac_switch", json!(args.ac_switch)),
-            ("wind_mode", json!(args.wind_mode)),
         ]
     }
 
@@ -1748,6 +1872,11 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         "models.control.ControlState" => coerce::int_enum::<ControlState>(args.value("value"))
             .map(|member| json!({"name": member.name(), "value": member as i64}))
             .map_err(ParityError::from),
+        "models.control.RemoteControlRes" => {
+            coerce::int_enum::<RemoteControlRes>(args.value("value"))
+                .map(|member| json!({"name": member.name(), "value": member as i64}))
+                .map_err(ParityError::from)
+        }
         "models.control.CommandLifecycleStatus" => {
             coerce::str_enum::<CommandLifecycleStatus>(args.value("value"))
                 .map(|member| json!({"name": member.name(), "value": member.as_str()}))
@@ -1884,6 +2013,14 @@ mod tests {
                 ..Default::default()
             },
             ClimateStartArgs {
+                wind_mode: Some(-1),
+                ..Default::default()
+            },
+            ClimateStartArgs {
+                ac_switch: Some(-1),
+                ..Default::default()
+            },
+            ClimateStartArgs {
                 temperature: Some(33.0),
                 ..Default::default()
             },
@@ -1938,6 +2075,19 @@ mod tests {
                 ..Default::default()
             })
             .is_err()
+        );
+    }
+
+    #[test]
+    fn schedules_keep_the_inherited_field_order() {
+        // `ac_switch` is overridden, not added, so pydantic leaves it where
+        // `ClimateStartParams` declares it.
+        let schedule = ClimateScheduleParams::new(ClimateScheduleArgs::default()).unwrap();
+        let dump = schedule.model_dump();
+        let keys: Vec<&str> = dump.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys[8..],
+            ["wind_mode", "ac_switch", "booking_id", "booking_time"]
         );
     }
 

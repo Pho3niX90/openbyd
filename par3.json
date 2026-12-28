@@ -4,8 +4,7 @@
     {
       "name": "Setup Worktree",
       "command": "python scripts/setup_worktree.py",
-      "icon": "configure",
-      "runOnWorktreeCreate": true
+      "icon": "configure"
     },
     {
       "name": "Rust tests",

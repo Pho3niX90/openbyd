@@ -9,6 +9,7 @@ __pycache__/
 *.pdb
 /.venv-*/
 .coverage
+.coverage.*
 coverage.xml
 lcov.info
 
@@ -17,3 +18,25 @@ lcov.info
 
 # Plans and notes do not belong in the repository. Ignored only as a safety net.
 .plans/
+
+# The bindings' build output
+/bindings/node/node_modules/
+/bindings/node/dist/
+/bindings/node/build/
+/bindings/node/native/*.node
+/bindings/jvm/target/
+/bindings/dotnet/**/bin/
+/bindings/dotnet/**/obj/
+# What a release adds to a checkout: each platform's native library
+/bindings/node/npm/
+/bindings/jvm/natives/
+/bindings/dotnet/OpenByd/runtimes/
+/bindings/smoke/dotnet/bin/
+/bindings/smoke/dotnet/obj/
+# The examples' build output
+/examples/node/node_modules/
+/examples/node/build/
+/examples/node/package-lock.json
+/examples/jvm/target/
+/examples/dotnet/bin/
+/examples/dotnet/obj/

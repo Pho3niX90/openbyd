@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Context;
 use crate::api::common::{
-    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, build_inner_base, post_vehicle_json,
+    ENDPOINT_NOT_SUPPORTED_CODES, ErrorCodes, USER_TYPE_OWNER, build_inner_base, post_vehicle_json,
 };
 use crate::api::vehicle::{energy_type_argument, py_truthy, run_trace};
 use crate::env::Env;
@@ -46,7 +46,16 @@ pub async fn fetch_realtime_endpoint<E: Env>(
         not_supported_codes: Some(&ENDPOINT_NOT_SUPPORTED_CODES),
         ..ErrorCodes::default()
     };
-    let decoded = post_vehicle_json(cx, endpoint, &inner, vin, Some(now_ms), codes).await?;
+    let decoded = post_vehicle_json(
+        cx,
+        endpoint,
+        &inner,
+        vin,
+        Some(now_ms),
+        codes,
+        Some(USER_TYPE_OWNER),
+    )
+    .await?;
     let vehicle_info = match decoded {
         Value::Object(info) => info,
         _ => Map::new(),

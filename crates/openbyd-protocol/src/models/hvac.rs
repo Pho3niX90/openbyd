@@ -1,25 +1,28 @@
 //! HVAC / climate control status model (`pybyd/models/hvac.py`).
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::base::{self, BydModel, Fields, byd_enum, enum_call, enum_field};
+use super::base::{self, BydModel, Fields, Plan, byd_enum, enum_call, enum_field};
 use super::realtime::{
-    AirCirculationMode, SeatHeatVentState, StearingWheelHeat, is_steering_wheel_heating,
-    steering_wheel_heat,
+    AirCirculationMode, AirRunState, SeatHeatVentState, StearingWheelHeat,
+    is_steering_wheel_heating, steering_wheel_heat,
 };
 use crate::coerce::{self, ValidationError};
 use crate::constants;
 use crate::parity::Outcome;
 
 byd_enum! {
-    /// A/C compressor switch, separate from the overall [`HvacOverallStatus`].
+    /// A/C button setting (`ON` = A/C, `OFF` = fan only), separate from the
+    /// overall [`HvacOverallStatus`]. Remembered while the climate is off.
     AcSwitch {
         /// No mapped member.
         Unknown = -1 => "UNKNOWN",
-        /// Compressor off.
+        /// Fan only.
         Off = 1 => "OFF",
-        /// Compressor on.
+        /// A/C enabled.
         On = 2 => "ON",
     }
 }
@@ -101,7 +104,9 @@ pub struct HvacStatus {
     pub raw: Map<String, Value>,
 
     // --- A/C state ---
-    /// A/C switch state.
+    /// A/C button setting, not whether the climate runs: on the Seal it
+    /// stays `ON` with the climate off and reads `OFF` in fan-only mode
+    /// (issue #20). Use [`Self::status`] / [`Self::air_run_state`] for running.
     #[serde(serialize_with = "base::ser_opt_int_enum")]
     pub ac_switch: Option<AcSwitch>,
     /// Overall HVAC status.
@@ -119,6 +124,9 @@ pub struct HvacStatus {
     /// Air circulation mode (external / internal).
     #[serde(serialize_with = "base::ser_opt_int_enum")]
     pub cycle_choice: Option<AirCirculationMode>,
+    /// Whether the A/C is running, same scale as `status`.
+    #[serde(serialize_with = "base::ser_opt_int_enum")]
+    pub air_run_state: Option<AirRunState>,
 
     // --- Temperature ---
     /// Driver-side set temperature on BYD scale (1-17).
@@ -206,18 +214,22 @@ pub struct HvacStatus {
     pub pm25_state_out_car: Option<f64>,
 }
 
-/// `_KEY_ALIASES`: only the shared `stearing` spelling.
-const KEY_ALIASES: &[(&str, &str)] = base::COMMON_KEY_ALIASES;
+/// `_KEY_ALIASES`: the shared `stearing` spelling, and `cycleModel`, which
+/// is what `vehicleStatusPush` calls `cycleChoice`.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("stearingWheelHeatState", "steeringWheelHeatState"),
+    ("cycleModel", "cycleChoice"),
+];
 
 /// `_unwrap_status_now`: when the reply nests the state under a `statusNow`
 /// dict, that dict (key-aliased and sentinel-cleaned) replaces the whole
 /// payload, so it is also what ends up in `raw`.
-fn unwrap_status_now(values: &Value) -> Value {
+fn unwrap_status_now(values: &Value) -> Cow<'_, Value> {
     match values.get("statusNow") {
         Some(Value::Object(status_now)) if values.is_object() => {
-            Value::Object(base::clean_dict(status_now, KEY_ALIASES))
+            Cow::Owned(Value::Object(base::clean_dict(status_now, KEY_ALIASES)))
         }
-        _ => values.clone(),
+        _ => Cow::Borrowed(values),
     }
 }
 
@@ -227,7 +239,10 @@ impl HvacStatus {
         self.status == Some(HvacOverallStatus::On)
     }
 
-    /// Whether the A/C compressor is on, `None` when not reported.
+    /// Whether the A/C button is on, `None` when not reported.
+    ///
+    /// This is the setting, kept while the climate is off; pair it with
+    /// [`Self::is_ac_on`] to know if the compressor may actually run.
     pub fn is_compressor_on(&self) -> Option<bool> {
         match self.ac_switch {
             None | Some(AcSwitch::Unknown) => None,
@@ -252,9 +267,14 @@ impl HvacStatus {
 }
 
 impl BydModel for HvacStatus {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(&unwrap_status_now(raw), KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        let values = unwrap_status_now(raw);
+        static PLAN: Plan = Plan::new(KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let float = coerce::float;
         let int = coerce::int;
         let mut model = Self {
@@ -265,6 +285,7 @@ impl BydModel for HvacStatus {
             wind_mode: fields.opt("wind_mode", enum_field),
             wind_position: fields.opt("wind_position", enum_field),
             cycle_choice: fields.opt("cycle_choice", enum_field),
+            air_run_state: fields.opt("air_run_state", enum_field),
             main_setting_temp: fields.opt("main_setting_temp", float),
             main_setting_temp_new: fields.opt("main_setting_temp_new", float),
             copilot_setting_temp: fields.opt("copilot_setting_temp", float),
@@ -348,7 +369,7 @@ mod tests {
         assert!(!status.interior_temp_available());
         assert_eq!(status.temp_offset(), 14.0);
         assert!(!status.raw.contains_key("x"));
-        assert_eq!(unwrap_status_now(&json!([1])), json!([1]));
+        assert_eq!(*unwrap_status_now(&json!([1])), json!([1]));
         assert_eq!(
             HvacStatus::parse(&json!({"acSwitch": -5}), &Value::Null)
                 .unwrap()

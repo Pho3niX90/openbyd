@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use openbyd_client::Env;
 use openbyd_client::api::Context;
 use openbyd_client::api::common::{
-    ErrorCodes, build_inner_base, post_token_json, post_vehicle_json,
+    ErrorCodes, USER_TYPE_OWNER, build_inner_base, post_token_json, post_vehicle_json,
 };
 use openbyd_client::api::gps::fetch_gps_endpoint;
 use openbyd_client::http::{HttpEnv, HttpOptions, HttpPool};
@@ -115,7 +115,15 @@ async fn login_then_token_and_vehicle_requests() {
         .reply("/vehicle/x", Reply::Data(json!({"ok": true})));
     let cx = Context::new(&s.env, &s.config, &s.session);
     let inner = inner(&s.env, &s.config);
-    let reply = post_vehicle_json(cx, "/vehicle/x", &inner, VIN, None, ErrorCodes::default());
+    let reply = post_vehicle_json(
+        cx,
+        "/vehicle/x",
+        &inner,
+        VIN,
+        None,
+        ErrorCodes::default(),
+        Some(USER_TYPE_OWNER),
+    );
     assert_eq!(reply.await.unwrap(), json!({"ok": true}));
     let recorded = s.server.requests_to("/vehicle/x").pop().unwrap();
     assert_eq!(recorded.username.as_deref(), Some(USER));
@@ -479,7 +487,7 @@ connection: close
 }
 
 #[tokio::test]
-async fn expired_sessions_answer_1005_until_a_new_login() {
+async fn expired_sessions_are_refused_until_a_new_login() {
     let s = setup().await;
     s.server.reply("/e", Reply::Data(json!({"n": 1})));
     s.server.expire_sessions(USER);
@@ -487,7 +495,7 @@ async fn expired_sessions_answer_1005_until_a_new_login() {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BydSessionExpiredError);
-    assert_eq!(error.code(), "1005");
+    assert_eq!(error.code(), codes::SESSION_EXPIRED);
     let fresh = login(&s.env, &s.config).await.unwrap();
     assert_eq!(
         token_json(&s.env, &s.config, &fresh, "/e").await.unwrap(),
@@ -511,7 +519,15 @@ async fn the_user_type_rule_is_enforced() {
     // retried as a guest, and the session learns.
     let cx = Context::new(&s.env, &s.config, &s.session);
     let inner = inner(&s.env, &s.config);
-    let reply = post_vehicle_json(cx, "/control/x", &inner, VIN, None, ErrorCodes::default());
+    let reply = post_vehicle_json(
+        cx,
+        "/control/x",
+        &inner,
+        VIN,
+        None,
+        ErrorCodes::default(),
+        Some(USER_TYPE_OWNER),
+    );
     assert_eq!(reply.await.unwrap(), json!({"done": true}));
     assert!(s.session.is_guest(VIN));
     let codes_seen: Vec<_> = s
@@ -620,20 +636,24 @@ async fn two_hundred_environments_share_one_pool() {
     assert_eq!(users.len(), 200);
     assert_eq!(server.requests().len(), 400);
 
-    // One after another, the environments reuse the pool's connections.
-    // hyper finishes connects it started while waiting for a busy pool in
-    // the background; let them land before counting.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let before = server.connections();
-    for n in 0..50 {
-        let config = config(&server, &format!("user{n}@example.com"), "p");
-        let env = HttpEnv::for_config(&pool, &config);
+    // One after another, different environments reuse one pool's connections.
+    // This is measured on a second server and pool: after a burst of 200
+    // connects, a slow machine can still be delivering retried connection
+    // attempts to the first server, which would be counted as new ones.
+    let quiet = FakeBydServer::start([Account::new("quiet@example.com", "p")])
+        .await
+        .unwrap();
+    let quiet_pool = HttpPool::new();
+    for _ in 0..50 {
+        let config = config(&quiet, "quiet@example.com", "p");
+        let env = HttpEnv::for_config(&quiet_pool, &config);
         login(&env, &config).await.unwrap();
     }
-    assert!(
-        server.connections() - before < 5,
-        "{} new connections",
-        server.connections() - before
+    assert_eq!(quiet.requests().len(), 50);
+    assert_eq!(
+        quiet.connections(),
+        1,
+        "fifty logins should share one connection"
     );
 }
 
@@ -704,4 +724,67 @@ fn a_standalone_server_runs_without_a_runtime() {
     let server = FakeBydServer::start_standalone([]).unwrap();
     runtime.block_on(server.shutdown());
     drop(FakeBydServer::start_standalone([]).unwrap());
+}
+
+/// A server that answers each connection with the next of `responses`
+/// (status line and headers; the body is `down`), reading the request first.
+fn header_server(responses: Vec<String>) -> std::net::SocketAddr {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for head in responses {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream);
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let mut stream = reader.into_inner();
+            let reply = format!("{head}\r\ncontent-length: 4\r\nconnection: close\r\n\r\ndown");
+            stream.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    addr
+}
+
+#[tokio::test]
+async fn the_date_header_sets_the_server_clock_offset() {
+    // pyBYD #102: a reply's Date header beyond 30 s from our clock becomes
+    // the offset requests are stamped with; one close to it resets it. It
+    // counts on a failed reply too, before its status is looked at.
+    let now = httpdate::fmt_http_date(std::time::SystemTime::now());
+    let addr = header_server(vec![
+        "HTTP/1.1 500 Internal Server Error\r\ndate: Sat, 01 Jan 2000 00:00:00 GMT".to_owned(),
+        "HTTP/1.1 500 Internal Server Error".to_owned(),
+        format!("HTTP/1.1 500 Internal Server Error\r\ndate: {now}"),
+        "HTTP/1.1 500 Internal Server Error\r\ndate: 1 Jan 2000 00:00:00 +99999999999999"
+            .to_owned(),
+    ]);
+    let env = HttpEnv::new(&HttpPool::new(), format!("http://{addr}"));
+    assert_eq!(env.server_time_offset_ms(), 0);
+    let error = env.post_secure("/x", &Map::new()).await.unwrap_err();
+    assert_transport(&error, "/x", Some(500));
+    let behind = env.server_time_offset_ms();
+    assert!(behind < -800_000_000_000, "{behind}");
+    // No Date header: the offset stays.
+    env.post_secure("/x", &Map::new()).await.unwrap_err();
+    assert_eq!(env.server_time_offset_ms(), behind);
+    env.post_secure("/x", &Map::new()).await.unwrap_err();
+    assert_eq!(env.server_time_offset_ms(), 0);
+    // A number Python's datetime cannot hold fails the request.
+    let error = env.post_secure("/x", &Map::new()).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ValueError);
+    assert!(error.message().starts_with("OverflowError"));
 }

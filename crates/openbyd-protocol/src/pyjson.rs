@@ -7,8 +7,8 @@
 //! [`loads`] reads JSON the way `json.loads` does where serde_json can hold
 //! the value. It differs from Python for `NaN`/`Infinity` tokens, numbers
 //! out of `f64` range, integers outside `i64`/`u64` (Python keeps them
-//! exact, serde_json turns them into floats), lone surrogate escapes and
-//! nesting deeper than 128 levels.
+//! exact up to its 4,300-digit limit, serde_json turns them into floats),
+//! lone surrogate escapes and nesting deeper than 127 levels.
 
 use std::fmt::Write as _;
 
@@ -95,24 +95,34 @@ fn write_value(out: &mut String, value: &Value, options: DumpOptions) {
         }
         Value::Object(map) => {
             out.push('{');
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
             if options.sort_keys {
+                let mut sorted: Vec<(&String, &Value)> = map.iter().collect();
                 // Rust orders strings by UTF-8 bytes, which is code point order, as Python does.
-                entries.sort_by(|a, b| a.0.cmp(b.0));
-            }
-            for (index, (key, item)) in entries.into_iter().enumerate() {
-                if index > 0 {
-                    out.push_str(item_separator(options));
-                }
-                write_string(out, key, options.ensure_ascii);
-                out.push_str(match options.separators {
-                    Separators::Compact => ":",
-                    Separators::Default => ": ",
-                });
-                write_value(out, item, options);
+                sorted.sort_by(|a, b| a.0.cmp(b.0));
+                write_entries(out, sorted, options);
+            } else {
+                write_entries(out, map, options);
             }
             out.push('}');
         }
+    }
+}
+
+fn write_entries<'a>(
+    out: &mut String,
+    entries: impl IntoIterator<Item = (&'a String, &'a Value)>,
+    options: DumpOptions,
+) {
+    for (index, (key, item)) in entries.into_iter().enumerate() {
+        if index > 0 {
+            out.push_str(item_separator(options));
+        }
+        write_string(out, key, options.ensure_ascii);
+        out.push_str(match options.separators {
+            Separators::Compact => ":",
+            Separators::Default => ": ",
+        });
+        write_value(out, item, options);
     }
 }
 
@@ -124,12 +134,11 @@ fn item_separator(options: DumpOptions) -> &'static str {
 }
 
 fn write_number(out: &mut String, number: &Number) {
-    if let Some(integer) = number.as_i64() {
-        let _ = write!(out, "{integer}");
-    } else if let Some(integer) = number.as_u64() {
-        let _ = write!(out, "{integer}");
+    if number.is_i64() || number.is_u64() {
+        // serde_json writes integers exactly as Python does.
+        let _ = write!(out, "{number}");
     } else {
-        out.push_str(&float_repr(number.as_f64().unwrap_or(f64::NAN)));
+        push_float_repr(out, number.as_f64().unwrap_or(f64::NAN));
     }
 }
 
@@ -138,14 +147,24 @@ fn write_number(out: &mut String, number: &Number) {
 /// `1`, scientific notation from `1e+16` up and from `1e-05` down. Infinities
 /// and NaN are written as `json.dumps` writes them.
 pub fn float_repr(value: f64) -> String {
+    let mut out = String::new();
+    push_float_repr(&mut out, value);
+    out
+}
+
+/// [`float_repr`], appended to `out`.
+fn push_float_repr(out: &mut String, value: f64) {
     if value.is_nan() {
-        return "NaN".to_owned();
+        out.push_str("NaN");
+        return;
     }
     if value.is_infinite() {
-        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+        out.push_str(if value > 0.0 { "Infinity" } else { "-Infinity" });
+        return;
     }
     // `{:e}` gives the shortest digits that round-trip, as Python's repr does.
-    let scientific = shortest_scientific(value);
+    let mut buffer = [0u8; 40];
+    let scientific = shortest_scientific(value, &mut buffer);
     let (mantissa, exponent) = scientific
         .split_once('e')
         .expect("LowerExp output has an exponent");
@@ -154,16 +173,26 @@ pub fn float_repr(value: f64) -> String {
         Some(rest) => ("-", rest),
         None => ("", mantissa),
     };
-    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    // The significant digits are the mantissa without its point: `d` or `d.ddd`.
+    let (first, rest) = mantissa.split_at(1);
+    let rest = rest.strip_prefix('.').unwrap_or(rest);
+    let count = 1 + rest.len();
+    // `digits[from..to]` of the significant digits, without building them.
+    let push_digits = |out: &mut String, from: usize, to: usize| {
+        if from == 0 && to > 0 {
+            out.push_str(first);
+        }
+        out.push_str(&rest[from.max(1) - 1..to.max(1) - 1]);
+    };
     // Position of the decimal point relative to the digits, as in Python's
     // `float_repr_style == 'short'`: value = 0.DIGITS * 10**decimal_point.
     let decimal_point = exponent + 1;
-    let mut out = String::from(sign);
+    out.push_str(sign);
     if !(-4 < decimal_point && decimal_point <= 16) {
-        out.push_str(&digits[..1]);
-        if digits.len() > 1 {
+        out.push_str(first);
+        if count > 1 {
             out.push('.');
-            out.push_str(&digits[1..]);
+            out.push_str(rest);
         }
         let _ = write!(
             out,
@@ -177,47 +206,66 @@ pub fn float_repr(value: f64) -> String {
             '0',
             decimal_point.unsigned_abs() as usize,
         ));
-        out.push_str(&digits);
+        push_digits(out, 0, count);
     } else {
         let point = decimal_point as usize;
-        if point >= digits.len() {
-            out.push_str(&digits);
-            out.extend(std::iter::repeat_n('0', point - digits.len()));
+        if point >= count {
+            push_digits(out, 0, count);
+            out.extend(std::iter::repeat_n('0', point - count));
             out.push_str(".0");
         } else {
-            out.push_str(&digits[..point]);
+            push_digits(out, 0, point);
             out.push('.');
-            out.push_str(&digits[point..]);
+            push_digits(out, point, count);
         }
     }
-    out
+}
+
+/// Formats into a fixed buffer; `{:e}` of an `f64` needs at most 25 bytes.
+fn format_into<'b>(buffer: &'b mut [u8; 40], arguments: std::fmt::Arguments<'_>) -> &'b str {
+    let mut cursor = std::io::Cursor::new(&mut buffer[..]);
+    std::io::Write::write_fmt(&mut cursor, arguments).expect("a float fits 40 bytes");
+    let length = cursor.position() as usize;
+    std::str::from_utf8(&buffer[..length]).expect("formatting writes UTF-8")
 }
 
 /// The fewest significant digits that read back as `value` and, among
 /// those, the ones closest to it, as Python's `repr` picks them. Rust's
 /// `{:e}` finds the fewest digits but not always the closest last digit
 /// (`153818817446116.12` comes out as `...13`), so the digits are redone
-/// with exact rounding at that length.
-fn shortest_scientific(value: f64) -> String {
-    let shortest = format!("{value:e}");
-    let digits = shortest
-        .split('e')
-        .next()
-        .unwrap_or_default()
-        .bytes()
-        .filter(u8::is_ascii_digit)
+/// with exact rounding at that length. With 15 digits or fewer there is
+/// nothing to redo: two such decimals are further apart than two doubles,
+/// so only one of that length reads back as `value`, and it is the closest.
+fn shortest_scientific(value: f64, buffer: &mut [u8; 40]) -> &str {
+    let length = format_into(buffer, format_args!("{value:e}")).len();
+    let digits = buffer[..length]
+        .iter()
+        .take_while(|&&byte| byte != b'e')
+        .filter(|byte| byte.is_ascii_digit())
         .count();
-    let closest = format!("{value:.*e}", digits.saturating_sub(1));
-    if closest.parse::<f64>() == Ok(value) {
-        closest
-    } else {
-        shortest
+    if digits <= 15 {
+        return std::str::from_utf8(&buffer[..length]).expect("formatting writes UTF-8");
     }
+    let mut closest = [0u8; 40];
+    let closest = format_into(&mut closest, format_args!("{value:.*e}", digits - 1));
+    if closest.parse::<f64>() != Ok(value) {
+        return std::str::from_utf8(&buffer[..length]).expect("formatting writes UTF-8");
+    }
+    buffer[..closest.len()].copy_from_slice(closest.as_bytes());
+    std::str::from_utf8(&buffer[..closest.len()]).expect("copied from a str")
 }
 
 fn write_string(out: &mut String, text: &str, ensure_ascii: bool) {
     out.push('"');
-    for ch in text.chars() {
+    // Copy runs that need no escaping in one go; escape from the first byte that does.
+    let plain =
+        |byte: u8| byte >= 0x20 && byte != b'"' && byte != b'\\' && !(ensure_ascii && byte >= 0x7f);
+    let run = text
+        .bytes()
+        .position(|byte| !plain(byte))
+        .unwrap_or(text.len());
+    out.push_str(&text[..run]);
+    for ch in text[run..].chars() {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -251,6 +299,149 @@ pub fn loads(text: &str) -> Result<Value, Error> {
     }
     serde_json::from_str(&negative_zero_as_int(text))
         .map_err(|error| Error::new(ErrorKind::JsonDecodeError, error.to_string()))
+}
+
+/// The deepest container nesting (`[` / `{`) [`loads`] reads: `serde_json`
+/// fails at 128 levels.
+const MAX_NESTING: usize = 127;
+
+/// `sys.get_int_max_str_digits()`: Python's `json.loads` refuses integer
+/// tokens longer than this (sign excluded) with `ValueError`.
+const INT_MAX_STR_DIGITS: usize = 4300;
+
+/// Whether a byte ends a non-string JSON token.
+fn is_json_delimiter(byte: u8) -> bool {
+    matches!(
+        byte,
+        b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' | b'[' | b']' | b'{' | b'}' | b'"'
+    )
+}
+
+/// Whether `json.loads` reads `text` into a value [`loads`] cannot give: one
+/// holding `NaN` or an infinity (the tokens, or a number beyond `f64`), an
+/// integer outside `i64`/`u64` (within Python's 4,300-digit limit), a lone
+/// surrogate, or containers nested deeper than [`MAX_NESTING`] levels.
+///
+/// For a caller that would send the decoded value on, and so must refuse
+/// such text instead of sending something else. Text nested deeper than
+/// [`MAX_NESTING`] containers answers `true` without checking the rest of
+/// the syntax, so it refuses some deep text Python would also reject; that
+/// is the safe side, because a plan decoded differently would be saved back
+/// differently.
+pub fn beyond_serde(text: &str) -> bool {
+    // The text with every such token replaced by one serde_json holds. If
+    // that parses, Python parses the original.
+    let bytes = text.as_bytes();
+    let mut plain = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut index = 0;
+    let mut depth: usize = 0;
+    let mut replace = |plain: &mut String, from: usize, to: usize, with: &str| {
+        plain.push_str(&text[copied..from]);
+        plain.push_str(with);
+        copied = to;
+    };
+    let mut found = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'"' => {
+                index += 1;
+                while index < bytes.len() && bytes[index] != b'"' {
+                    if bytes[index] != b'\\' {
+                        index += 1;
+                    } else if let Some(unit) = hex_escape(bytes, index) {
+                        let paired = (0xD800..0xDC00).contains(&unit)
+                            && hex_escape(bytes, index + 6)
+                                .is_some_and(|low| (0xDC00..0xE000).contains(&low));
+                        if paired {
+                            index += 12;
+                        } else {
+                            if (0xD800..0xE000).contains(&unit) {
+                                found = true;
+                                replace(&mut plain, index, index + 6, "\\u0041");
+                            }
+                            index += 6;
+                        }
+                    } else {
+                        index += 2;
+                    }
+                }
+                index += 1;
+            }
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > MAX_NESTING {
+                    return true;
+                }
+                index += 1;
+            }
+            b']' | b'}' => {
+                depth = depth.saturating_sub(1);
+                index += 1;
+            }
+            b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' => index += 1,
+            _ => {
+                let end = bytes[index..]
+                    .iter()
+                    .position(|&byte| is_json_delimiter(byte))
+                    .map_or(bytes.len(), |length| index + length);
+                let token = &text[index..end];
+                if matches!(token, "NaN" | "Infinity" | "-Infinity") || number_beyond_serde(token) {
+                    found = true;
+                    replace(&mut plain, index, end, "0");
+                }
+                index = end;
+            }
+        }
+    }
+    if !found {
+        return false;
+    }
+    plain.push_str(&text[copied..]);
+    serde_json::from_str::<serde::de::IgnoredAny>(&plain).is_ok()
+}
+
+/// The code unit of the `\uXXXX` escape starting at `at`, if one is there.
+fn hex_escape(bytes: &[u8], at: usize) -> Option<u32> {
+    let escape = bytes.get(at..at + 6)?;
+    if &escape[..2] != b"\\u" {
+        return None;
+    }
+    let digits = std::str::from_utf8(&escape[2..]).ok()?;
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// Whether a JSON number token is one Python holds and serde_json does not:
+/// an integer outside `i64`/`u64` (within Python's digit limit), or a float
+/// that overflows to an infinity.
+fn number_beyond_serde(token: &str) -> bool {
+    let digits = token.strip_prefix('-').unwrap_or(token);
+    let (whole, rest) = digits.split_at(
+        digits
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(digits.len()),
+    );
+    // JSON's integer part: `0`, or digits that do not start with `0`.
+    if whole.is_empty() || (whole.len() > 1 && whole.starts_with('0')) {
+        return false;
+    }
+    if rest.is_empty() {
+        return whole.len() <= INT_MAX_STR_DIGITS
+            && token.parse::<i64>().is_err()
+            && token.parse::<u64>().is_err();
+    }
+    let (fraction, exponent) = match rest.find(['e', 'E']) {
+        Some(at) => (&rest[..at], Some(&rest[at + 1..])),
+        None => (rest, None),
+    };
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit());
+    let fraction_ok = fraction.is_empty() || fraction.strip_prefix('.').is_some_and(all_digits);
+    let exponent_ok = exponent
+        .is_none_or(|exponent| all_digits(exponent.strip_prefix(['+', '-']).unwrap_or(exponent)));
+    fraction_ok && exponent_ok && token.parse::<f64>().is_ok_and(f64::is_infinite)
 }
 
 /// serde_json reads the integer `-0` as the float `-0.0`; Python reads it as
@@ -323,7 +514,7 @@ fn write_repr(out: &mut String, value: &Value) {
                 } else if float.is_infinite() {
                     out.push_str(if float > 0.0 { "inf" } else { "-inf" });
                 } else {
-                    out.push_str(&float_repr(float));
+                    push_float_repr(out, float);
                 }
             } else {
                 write_number(out, number);
@@ -1198,7 +1389,7 @@ fn decimal_value(ch: char) -> Option<u8> {
 /// What `float()` and `int()` parse: CPython maps non-ASCII digits to ASCII
 /// and non-ASCII whitespace to spaces, rejects any other non-ASCII
 /// character, then strips ASCII whitespace (not `\x1c`-`\x1f`).
-fn python_number_text(text: &str) -> Option<String> {
+pub(crate) fn python_number_text(text: &str) -> Option<String> {
     let mapped: String = text
         .chars()
         .map(|ch| {
@@ -1347,6 +1538,99 @@ mod tests {
             ErrorKind::JsonDecodeError
         );
         assert_eq!(loads("[1]").unwrap(), json!([1]));
+    }
+
+    #[test]
+    fn text_python_reads_and_serde_cannot_hold_is_recognised() {
+        let int_4300 = format!("1{}", "0".repeat(4299));
+        let neg_4300 = format!("-{int_4300}");
+        let int_4301 = format!("1{}", "0".repeat(4300));
+        let neg_4301 = format!("-{int_4301}");
+        let float_4301 = format!("{int_4301}.0");
+        // A surrogate pair written as two escapes is one character, which
+        // both sides hold. (Built from pieces so that no tool reads the
+        // escape before the compiler does.)
+        let escaped_pair = ["\"", "\\", "ud83d", "\\", "ude00\""].concat();
+        let deep_arr_ok = format!("{}1{}", "[".repeat(127), "]".repeat(127));
+        let deep_arr_over = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+        let deep_obj_ok = format!("{}1{}", r#"{"a":"#.repeat(127), "}".repeat(127));
+        let deep_obj_over = format!("{}1{}", r#"{"a":"#.repeat(128), "}".repeat(128));
+        let deep_mixed_ok = format!(r#"{{"a":{}1{}}}"#, "[".repeat(126), "]".repeat(126));
+        let deep_mixed_over = format!(r#"{{"a":{}1{}}}"#, "[".repeat(127), "]".repeat(127));
+
+        for text in [
+            r#"{"a":NaN}"#,
+            "[Infinity]",
+            "-Infinity",
+            r#"{"a":5,"b":[1,-Infinity]}"#,
+            "100000000000000000000",
+            "[-9223372036854775809]",
+            "18446744073709551616",
+            "1e999",
+            "[-1.5E+400]",
+            r#""\ud800""#,
+            r#"["\udc00 x"]"#,
+            r#""\ud83dA""#,
+            &int_4300,
+            &neg_4300,
+            &float_4301,
+            &deep_arr_over,
+            &deep_obj_over,
+            &deep_mixed_over,
+        ] {
+            assert!(beyond_serde(text), "{text}");
+        }
+        for text in [
+            "",
+            "{}",
+            r#"{"a":1,"b":-2.5e3,"c":"NaN","d":"Infinity 1e999"}"#,
+            "18446744073709551615",
+            "-9223372036854775808",
+            "1e308",
+            "1e-999",
+            r#""😀 \\ud800 \n""#,
+            &escaped_pair,
+            &deep_arr_ok,
+            &deep_obj_ok,
+            &deep_mixed_ok,
+            // Not JSON for Python either.
+            "NaNx",
+            "[NaN",
+            "nan",
+            "-NaN",
+            "1NaN",
+            "-1NaN",
+            "1.NaN",
+            "1eNaN",
+            "1e+Infinity",
+            "1e-Infinity",
+            "1e-NaN",
+            "NaN.5",
+            "NaNe5",
+            "Infinity.0",
+            "Infinitye5",
+            "-Infinity.5",
+            "1Infinity",
+            r#"{"a": -NaN}"#,
+            "[NaN, -NaN]",
+            &int_4301,
+            &neg_4301,
+            "0123456789012345678901234567890",
+            "1.e999",
+            "1e+",
+            "--1",
+            "1e999e9",
+            r#""\ud800"#,
+            r#""\u12"#,
+        ] {
+            assert!(!beyond_serde(text), "{text}");
+        }
+        assert!(loads(&deep_arr_ok).is_ok());
+        assert!(loads(&deep_arr_over).is_err());
+        assert!(loads(&deep_obj_ok).is_ok());
+        assert!(loads(&deep_obj_over).is_err());
+        assert!(loads(&deep_mixed_ok).is_ok());
+        assert!(loads(&deep_mixed_over).is_err());
     }
 
     #[test]

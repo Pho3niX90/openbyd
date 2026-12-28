@@ -18,7 +18,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::base::{self, BydModel, Fields, PyDateTime};
+use super::base::{self, BydModel, Fields, Plan, PyDateTime};
 use crate::coerce::{self, ValidationError};
 use crate::parity::Outcome;
 
@@ -52,9 +52,13 @@ pub struct ClimateBooking {
 }
 
 impl BydModel for ClimateBooking {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             booking_id: fields.opt("booking_id", coerce::int),
@@ -92,9 +96,13 @@ pub struct BookingList {
 const KEY_ALIASES: &[(&str, &str)] = &[("listInfo", "bookings")];
 
 impl BydModel for BookingList {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),

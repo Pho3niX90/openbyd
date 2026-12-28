@@ -9,7 +9,7 @@
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::base::{self, BydModel, Fields, PyDateTime};
+use super::base::{self, BydModel, Fields, Plan, PyDateTime};
 use crate::coerce::{self, ValidationError};
 use crate::parity::Outcome;
 use crate::pyjson::py_float_from_str;
@@ -45,7 +45,7 @@ fn to_int(value: &Value) -> Result<Option<i64>, ValidationError> {
         Err(ValidationError::new("value_error"))
     } else if number.is_infinite() {
         Err(ValidationError::raised("OverflowError", "overflow"))
-    } else if number <= -LIMIT || number >= LIMIT {
+    } else if number < -LIMIT || number >= LIMIT {
         // Python holds an arbitrarily large int; openbyd's integers are i64.
         Err(ValidationError::unsupported_int())
     } else {
@@ -90,9 +90,13 @@ pub struct EnergyConsumptionGraph {
 }
 
 impl BydModel for EnergyConsumptionGraph {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             energy_consumption: fields.get("energy_consumption", Vec::new(), |value| {
@@ -139,9 +143,13 @@ pub struct CumulativeEnergyConsumption {
 }
 
 impl BydModel for CumulativeEnergyConsumption {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             total_mileage: fields.get("total_mileage", None, |value| Ok(to_float(value))),
@@ -196,9 +204,13 @@ pub struct NearestEnergyConsumption {
 }
 
 impl BydModel for NearestEnergyConsumption {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             avg_ev_consumption: fields.get("avg_ev_consumption", None, |value| Ok(to_float(value))),
@@ -247,9 +259,13 @@ pub struct EnergyConsumption {
 const KEY_ALIASES: &[(&str, &str)] = &[("time", "timestamp")];
 
 impl BydModel for EnergyConsumption {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             self_graph: fields.opt("self_graph", |v| EnergyConsumptionGraph::parse(v, context)),
@@ -320,6 +336,16 @@ mod tests {
         assert_eq!(
             to_int(&json!("inf")).unwrap_err().exception,
             "OverflowError"
+        );
+        assert_eq!(
+            to_int(&json!(-9_223_372_036_854_775_808.0_f64)).unwrap(),
+            Some(i64::MIN)
+        );
+        assert_eq!(
+            to_int(&json!(9_223_372_036_854_775_808.0_f64))
+                .unwrap_err()
+                .exception,
+            "Unsupported"
         );
         assert_eq!(to_int(&json!(1e300)).unwrap_err().exception, "Unsupported");
         assert_eq!(to_int(&json!(-1e300)).unwrap_err().exception, "Unsupported");

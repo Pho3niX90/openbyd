@@ -6,14 +6,15 @@ use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use super::base::{
-    self, BydModel, Fields, PyDateTime, PyEnum, enum_call, enum_field, py_equals_int, py_truthy,
+    self, BydModel, Fields, Plan, PyDateTime, PyEnum, enum_call, enum_field, py_equals_int,
+    py_truthy,
 };
 use super::vehicle::EnergyType;
 
 // The macro moved to `base`; this is its old path.
 #[allow(unused_imports)]
 pub(crate) use super::base::byd_enum;
-use crate::coerce::{self, IntEnum, ValidationError, py_decimal, py_strip};
+use crate::coerce::{self, IntEnum, IntOrStr, ValidationError, py_decimal, py_strip};
 use crate::parity::{Args, Outcome, ParityError};
 use crate::pyjson;
 
@@ -21,15 +22,63 @@ use crate::pyjson;
 // Enums
 // ------------------------------------------------------------------
 
-byd_enum! {
-    /// Vehicle online/offline state.
-    OnlineState {
-        /// No mapped member.
-        Unknown = -1 => "UNKNOWN",
-        /// Online.
-        Online = 1 => "ONLINE",
-        /// Offline.
-        Offline = 2 => "OFFLINE",
+/// Vehicle online/offline state.
+///
+/// `0` is offline; any other positive integer is online (see [`PyEnum::missing`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OnlineState {
+    /// No mapped member.
+    Unknown = -1,
+    /// Offline.
+    Offline = 0,
+    /// Online.
+    Online = 1,
+}
+
+impl IntEnum for OnlineState {
+    const MEMBERS: &'static [Self] = &[Self::Unknown, Self::Offline, Self::Online];
+    /// Not used for fields, which go through [`online_state`]; see [`PyEnum::missing`].
+    const MISSING: Option<Self> = Some(Self::Unknown);
+    fn value(self) -> i64 {
+        self as i64
+    }
+}
+
+impl PyEnum for OnlineState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "UNKNOWN",
+            Self::Offline => "OFFLINE",
+            Self::Online => "ONLINE",
+        }
+    }
+
+    /// `_missing_`: a positive `int` (not a `bool`, not a float) is `ONLINE`,
+    /// anything else `UNKNOWN`.
+    fn missing(value: &Value) -> Self {
+        match value {
+            Value::Number(number)
+                if number.is_u64() || number.as_i64().is_some_and(|int| int > 0) =>
+            {
+                Self::Online
+            }
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// A field typed `OnlineState`: pydantic reads the value as an `int` and,
+/// when no member has it, calls `_missing_` with the *original* input, so
+/// `2` is `ONLINE` but `"2"` and `2.0` are `UNKNOWN`.
+pub fn online_state(value: &Value) -> Result<OnlineState, ValidationError> {
+    let members: Vec<i64> = OnlineState::MEMBERS
+        .iter()
+        .map(|member| member.value())
+        .collect();
+    match coerce::int_enum_value(value, &members, None) {
+        Ok(found) => Ok(OnlineState::call(&json!(found))),
+        Err(error) if error.error_type == "enum" => Ok(OnlineState::missing(value)),
+        Err(error) => Err(error),
     }
 }
 
@@ -66,6 +115,10 @@ byd_enum! {
         NotCharging = 0 => "NOT_CHARGING",
         /// Charging.
         Charging = 1 => "CHARGING",
+        /// Plugged in and waiting for a scheduled start (`waitStatus` 1);
+        /// also in `flashChargeState` and the home page's `chargingState`
+        /// (Seal; issue #20).
+        WaitingForSchedule = 9 => "WAITING_FOR_SCHEDULE",
         /// Misnamed: 15 is the idle value, reported both unplugged and plugged
         /// in but not charging (Sealion 6, Sealion 7, ATTO 3 EVO; issue #20).
         Connected = 15 => "CONNECTED",
@@ -149,8 +202,26 @@ byd_enum! {
         Unknown = -1 => "UNKNOWN",
         /// Off.
         Off = 1 => "OFF",
+        /// Starting, or powered without being fully on.
+        Starting = 2 => "STARTING",
         /// On.
         On = 3 => "ON",
+    }
+}
+
+byd_enum! {
+    /// Whether the A/C is running (`airRunState`).
+    ///
+    /// Follows the A/C itself, not the circulation mode: it stayed `OFF`
+    /// while `cycleChoice` switched and went `ON` only during a climate
+    /// run, in step with `hvac.status` (#20).
+    AirRunState {
+        /// No mapped member.
+        Unknown = -1 => "UNKNOWN",
+        /// Running.
+        On = 1 => "ON",
+        /// Not running.
+        Off = 2 => "OFF",
     }
 }
 
@@ -338,42 +409,47 @@ fn is_leg_sentinel(text: &str) -> bool {
 /// decimal digit): the byte length of the match and its value as `float()`
 /// reads it. Overflowing digit runs give infinity, as in Python.
 fn match_number(text: &str) -> Option<(usize, f64)> {
-    let mut ascii = String::new();
-    let mut end = 0;
     let mut chars = text.char_indices().peekable();
+    let mut end = 0;
     if let Some(&(_, '-')) = chars.peek() {
-        ascii.push('-');
         chars.next();
         end = 1;
     }
-    let digits = |chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
-                  ascii: &mut String,
-                  end: &mut usize| {
+    let digits = |chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>, end: &mut usize| {
         let mut count = 0;
         while let Some(&(index, c)) = chars.peek() {
-            let Some(digit) = py_decimal(c) else { break };
-            ascii.push(char::from_digit(digit, 10).expect("a decimal digit"));
+            if py_decimal(c).is_none() {
+                break;
+            }
             *end = index + c.len_utf8();
             chars.next();
             count += 1;
         }
         count
     };
-    if digits(&mut chars, &mut ascii, &mut end) == 0 {
+    if digits(&mut chars, &mut end) == 0 {
         return None;
     }
-    let rest = &text[end..];
-    let mut after_point = rest.chars();
+    let mut after_point = text[end..].chars();
     if after_point.next() == Some('.')
         && after_point.next().is_some_and(|c| py_decimal(c).is_some())
     {
-        ascii.push('.');
         chars.next();
         end += 1;
-        digits(&mut chars, &mut ascii, &mut end);
+        digits(&mut chars, &mut end);
     }
-    let value = ascii.parse().expect("digits with an optional point parse");
-    Some((end, value))
+    let matched = &text[..end];
+    let value = if matched.is_ascii() {
+        matched.parse()
+    } else {
+        // Other Unicode digits read as their ASCII values.
+        matched
+            .chars()
+            .map(|c| py_decimal(c).map_or(c, |digit| char::from(b'0' + digit as u8)))
+            .collect::<String>()
+            .parse()
+    };
+    Some((end, value.expect("digits with an optional point parse")))
 }
 
 /// `_first_num`: the signed decimal `text` starts with, as a float.
@@ -568,10 +644,38 @@ fn float_value(value: f64) -> Value {
     )
 }
 
+/// The before-validator's working dict: the input with the keys it adds or
+/// replaces kept apart, so the input is never copied.
+struct Layered<'a> {
+    input: &'a Map<String, Value>,
+    changes: Vec<(&'static str, Value)>,
+}
+
+impl Layered<'_> {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.changes
+            .iter()
+            .find(|(changed, _)| *changed == key)
+            .map(|(_, value)| value)
+            .or_else(|| self.input.get(key))
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    fn insert(&mut self, key: &'static str, value: Value) {
+        match self.changes.iter_mut().find(|(changed, _)| *changed == key) {
+            Some((_, slot)) => *slot = value,
+            None => self.changes.push((key, value)),
+        }
+    }
+}
+
 /// `dict.setdefault(key, value)`.
-fn set_default(values: &mut Map<String, Value>, key: &str, value: Value) {
+fn set_default(values: &mut Layered<'_>, key: &'static str, value: Value) {
     if !values.contains_key(key) {
-        values.insert(key.to_owned(), value);
+        values.insert(key, value);
     }
 }
 
@@ -648,14 +752,17 @@ pub fn context_energy_type(context: &Value) -> Result<EnergyType, ValidationErro
 /// rebinds the original (non-suffixed) field to its EV-leg value. The
 /// original combined string stays in `raw`, which is stashed here before
 /// anything is rebound.
-fn split_hybrid_legs(values: &Value, context: &Value) -> Result<Value, ValidationError> {
-    let Value::Object(original) = values else {
-        return Ok(values.clone());
+///
+/// Returns the keys it adds or replaces; [`Fields::planned`]
+/// lays them over the input, which is also what `raw` gets.
+fn split_hybrid_legs(
+    original: &Map<String, Value>,
+    context: &Value,
+) -> Result<Vec<(&'static str, Value)>, ValidationError> {
+    let mut values = Layered {
+        input: original,
+        changes: Vec::new(),
     };
-    let mut values = original.clone();
-    if !values.contains_key("raw") {
-        values.insert("raw".to_owned(), Value::Object(original.clone()));
-    }
     let energy_type = context_energy_type(context)?;
 
     for (raw_key, ev_key, ev_unit_key, fuel_key, fuel_unit_key) in SPLITS {
@@ -686,7 +793,7 @@ fn split_hybrid_legs(values: &Value, context: &Value) -> Result<Value, Validatio
         } else {
             None
         };
-        values.insert(raw_key.to_owned(), json!(legacy));
+        values.insert(raw_key, json!(legacy));
     }
 
     if values.contains_key("nearestEnergyConsumption") {
@@ -757,16 +864,16 @@ fn split_hybrid_legs(values: &Value, context: &Value) -> Result<Value, Validatio
             }
         }
         values.insert(
-            "nearestEnergyConsumption".to_owned(),
+            "nearestEnergyConsumption",
             json!(legacy_leg_alias(ev, fuel, energy_type)),
         );
         values.insert(
-            "nearestEnergyConsumptionUnit".to_owned(),
+            "nearestEnergyConsumptionUnit",
             legacy_leg_alias(ev_unit, fuel_unit, energy_type).unwrap_or(Value::Null),
         );
     }
 
-    Ok(Value::Object(values))
+    Ok(values.changes)
 }
 
 // ------------------------------------------------------------------
@@ -852,9 +959,9 @@ pub struct VehicleRealtimeData {
     /// Driver-side set temperature (deg C, precise).
     #[serde(serialize_with = "base::ser_opt_float")]
     pub main_setting_temp_new: Option<f64>,
-    /// Air circulation mode.
+    /// Whether the A/C is running.
     #[serde(serialize_with = "base::ser_opt_int_enum")]
-    pub air_run_state: Option<AirCirculationMode>,
+    pub air_run_state: Option<AirRunState>,
 
     // --- Seat heating/ventilation ---
     /// Driver seat heating.
@@ -895,7 +1002,9 @@ pub struct VehicleRealtimeData {
     /// Authoritative realtime charging state.
     #[serde(serialize_with = "base::ser_opt_int_enum")]
     pub charge_state: Option<ChargingState>,
-    /// Charge wait status.
+    /// Charge wait status: `1` while a scheduled start is still to come
+    /// (later today or tomorrow), `0` inside the window or with no
+    /// schedule. Seal, see issue #20.
     pub wait_status: Option<i64>,
     /// Estimated hours to full charge. Sentinel `-1` -> `None`.
     pub full_hour: Option<i64>,
@@ -911,6 +1020,11 @@ pub struct VehicleRealtimeData {
     pub booking_charging_hour: Option<i64>,
     /// Scheduled charge start minute.
     pub booking_charging_minute: Option<i64>,
+    /// Hours until the next scheduled charge start. Present only while
+    /// [`Self::wait_status`] is `1`. Seal, see issue #20.
+    pub charge_start_time_hour: Option<i64>,
+    /// Minutes part of the time until the next scheduled charge start.
+    pub charge_start_time_min: Option<i64>,
 
     // --- Doors ---
     /// Left front door.
@@ -928,6 +1042,9 @@ pub struct VehicleRealtimeData {
     /// Trunk lid (BYD also sends it as `backCover`).
     #[serde(serialize_with = "base::ser_opt_int_enum")]
     pub trunk_lid: Option<DoorOpenState>,
+    /// Lower half of a split tailgate.
+    #[serde(serialize_with = "base::ser_opt_int_enum")]
+    pub trunk_lid_lower: Option<DoorOpenState>,
     /// Sliding door.
     #[serde(serialize_with = "base::ser_opt_int_enum")]
     pub sliding_door: Option<DoorOpenState>,
@@ -1015,7 +1132,9 @@ pub struct VehicleRealtimeData {
     /// observed non-zero. Do not assume this is a cumulative energy counter.
     #[serde(serialize_with = "base::ser_opt_float")]
     pub total_power: Option<f64>,
-    /// Instantaneous battery power (W).
+    /// Instantaneous battery power (W). Positive while charging (into the
+    /// pack), negative while driving or discharging; opposite sign to
+    /// [`Self::rate`]. Observed on a Seal (MEA), see issue #20.
     #[serde(serialize_with = "base::ser_opt_float")]
     pub gl: Option<f64>,
     /// Lifetime AVERAGE EV consumption rate, kWh/100km; despite the name
@@ -1062,7 +1181,9 @@ pub struct VehicleRealtimeData {
     pub ect: Option<i64>,
     /// Engine coolant temperature (deg C).
     pub ect_value: Option<i64>,
-    /// Power warning. 0=normal, >0=warning.
+    /// Unmapped, NOT a warning lamp. Reads `2` on healthy cars whether
+    /// parked, charging or driving (Seal, Sealion 7); `0` only in asleep
+    /// placeholders. See issue #20.
     pub pwr: Option<i64>,
 
     // --- Feature states ---
@@ -1200,12 +1321,14 @@ pub struct VehicleRealtimeData {
     pub charging_system: Option<i64>,
     /// Steering system warning. 0=normal.
     pub steering_system: Option<i64>,
-    /// OK/ready indicator. 0=off.
+    /// Cluster OK (ready to drive) light. 0=off, 1=on. Differs from
+    /// [`Self::power_gear`] while plugged in: a car switched on with the cable
+    /// in reads `power_gear` ON but `ok_light` 0 (Seal, issue #20).
     pub ok_light: Option<i64>,
 
     // --- Features (extended) ---
-    /// Repair/service mode. `'0'`=off.
-    pub repair_mode_switch: Option<String>,
+    /// Repair/service mode. `'0'` or `0`=off, `'1'` or `1`=on.
+    pub repair_mode_switch: Option<IntOrStr>,
 
     // --- Misc ---
     /// Vehicle timezone (e.g. `Europe/Rome`).
@@ -1313,7 +1436,10 @@ impl VehicleRealtimeData {
 
     /// Whether the vehicle is reporting as online.
     pub fn is_online(&self) -> bool {
-        self.online_state == OnlineState::Online
+        !matches!(
+            self.online_state,
+            OnlineState::Unknown | OnlineState::Offline
+        )
     }
 
     /// Canonical charging state derived from the realtime payload.
@@ -1329,21 +1455,37 @@ impl VehicleRealtimeData {
 
     /// Whether the charging gun is connected, as far as realtime can tell.
     ///
-    /// `true` while charging, otherwise `None`: `charge_state` reads `15`
-    /// both unplugged and plugged in but idle, and `connect_state` stays
-    /// `-1`. Use `ChargingStatus::is_connected` for plug state.
+    /// `true` while charging or waiting for a scheduled start, otherwise
+    /// `None`: `charge_state` reads `15` both unplugged and plugged in but
+    /// idle, and `connect_state` stays `-1`. Use
+    /// `ChargingStatus::is_connected` for plug state.
     pub fn is_charger_connected(&self) -> Option<bool> {
-        self.is_charging().then_some(true)
+        matches!(
+            self.effective_charging_state(),
+            ChargingState::Charging | ChargingState::WaitingForSchedule
+        )
+        .then_some(true)
+    }
+
+    /// Minutes until the next scheduled charge start; `None` unless the car
+    /// reports a pending scheduled start. A parsed model always holds the
+    /// sum ([`base::hours_and_minutes`] refuses one beyond `i64`); on fields
+    /// set by hand that overflow, `None`.
+    pub fn time_to_scheduled_start_minutes(&self) -> Option<i64> {
+        base::hours_and_minutes(self.charge_start_time_hour, self.charge_start_time_min)
+            .ok()
+            .flatten()
     }
 
     /// Total estimated minutes until fully charged.
     ///
-    /// `None` when either component is unavailable, and also when the sum
-    /// does not fit in `i64` (Python would return a larger integer).
+    /// `None` when either component is unavailable. A parsed model always
+    /// holds the sum ([`base::hours_and_minutes`] refuses one beyond `i64`);
+    /// on fields set by hand that overflow, `None`.
     pub fn time_to_full_minutes(&self) -> Option<i64> {
-        self.full_hour?
-            .checked_mul(60)?
-            .checked_add(self.full_minute?)
+        base::hours_and_minutes(self.full_hour, self.full_minute)
+            .ok()
+            .flatten()
     }
 
     /// Whether the interior temperature reading is valid.
@@ -1377,6 +1519,7 @@ impl VehicleRealtimeData {
             self.left_rear_door,
             self.right_rear_door,
             self.trunk_lid,
+            self.trunk_lid_lower,
             self.sliding_door,
             self.forehold,
         ]
@@ -1397,7 +1540,15 @@ impl VehicleRealtimeData {
 
     /// Whether the vehicle is powered on.
     pub fn is_vehicle_on(&self) -> bool {
-        self.power_gear == Some(PowerGear::On)
+        matches!(self.power_gear, Some(PowerGear::Starting | PowerGear::On))
+    }
+
+    /// Whether the A/C is running; `None` when not reported.
+    pub fn is_ac_running(&self) -> Option<bool> {
+        match self.air_run_state {
+            None | Some(AirRunState::Unknown) => None,
+            Some(state) => Some(state == AirRunState::On),
+        }
     }
 
     /// Whether the battery heating system is active.
@@ -1420,16 +1571,23 @@ pub(crate) fn is_steering_wheel_heating(state: Option<StearingWheelHeat>) -> Opt
 }
 
 impl BydModel for VehicleRealtimeData {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = split_hybrid_legs(raw, context)?;
-        let values = base::clean_byd_values(&values, KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        let changes = match raw {
+            Value::Object(input) => split_hybrid_legs(input, context)?,
+            _ => Vec::new(),
+        };
+        static PLAN: Plan = Plan::new(KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, raw, &changes)?;
         let float = coerce::float;
         let int = coerce::int;
         let string = coerce::string;
         let mut model = Self {
             raw: fields.raw(),
-            online_state: fields.get("online_state", OnlineState::Unknown, enum_field),
+            online_state: fields.get("online_state", OnlineState::Unknown, online_state),
             connect_state: fields.get("connect_state", ConnectState::Unknown, enum_field),
             vehicle_state: fields.get("vehicle_state", VehicleState::Unknown, enum_field),
             request_serial: fields.opt("request_serial", string),
@@ -1468,11 +1626,14 @@ impl BydModel for VehicleRealtimeData {
             booking_charge_state: fields.opt("booking_charge_state", int),
             booking_charging_hour: fields.opt("booking_charging_hour", int),
             booking_charging_minute: fields.opt("booking_charging_minute", int),
+            charge_start_time_hour: fields.opt("charge_start_time_hour", int),
+            charge_start_time_min: fields.opt("charge_start_time_min", int),
             left_front_door: fields.opt("left_front_door", enum_field),
             right_front_door: fields.opt("right_front_door", enum_field),
             left_rear_door: fields.opt("left_rear_door", enum_field),
             right_rear_door: fields.opt("right_rear_door", enum_field),
             trunk_lid: fields.opt("trunk_lid", enum_field),
+            trunk_lid_lower: fields.opt("trunk_lid_lower", enum_field),
             sliding_door: fields.opt("sliding_door", enum_field),
             forehold: fields.opt("forehold", enum_field),
             left_front_door_lock: fields.opt("left_front_door_lock", enum_field),
@@ -1568,7 +1729,7 @@ impl BydModel for VehicleRealtimeData {
             charging_system: fields.opt("charging_system", int),
             steering_system: fields.opt("steering_system", int),
             ok_light: fields.opt("ok_light", int),
-            repair_mode_switch: fields.opt("repair_mode_switch", string),
+            repair_mode_switch: fields.opt("repair_mode_switch", coerce::int_or_str),
             vehicle_time_zone: fields.opt("vehicle_time_zone", string),
             power_battery_connection: fields.opt("power_battery_connection", int),
             ins: fields.opt("ins", int),
@@ -1612,6 +1773,9 @@ impl BydModel for VehicleRealtimeData {
             base::clear_if(field, base::is_negative);
         }
         base::clear_if(&mut m.rate, is_rate_sentinel);
+        // The minute properties are Python ints: refuse one openbyd cannot hold.
+        base::hours_and_minutes(model.full_hour, model.full_minute)?;
+        base::hours_and_minutes(model.charge_start_time_hour, model.charge_start_time_min)?;
         Ok(model)
     }
 
@@ -1624,6 +1788,10 @@ impl BydModel for VehicleRealtimeData {
             ),
             ("is_charging", json!(self.is_charging())),
             ("is_charger_connected", json!(self.is_charger_connected())),
+            (
+                "time_to_scheduled_start_minutes",
+                json!(self.time_to_scheduled_start_minutes()),
+            ),
             ("time_to_full_minutes", json!(self.time_to_full_minutes())),
             (
                 "interior_temp_available",
@@ -1633,6 +1801,7 @@ impl BydModel for VehicleRealtimeData {
             ("is_any_door_open", json!(self.is_any_door_open())),
             ("is_any_window_open", json!(self.is_any_window_open())),
             ("is_vehicle_on", json!(self.is_vehicle_on())),
+            ("is_ac_running", json!(self.is_ac_running())),
             ("is_battery_heating", json!(self.is_battery_heating())),
             (
                 "is_steering_wheel_heating",
@@ -1656,6 +1825,7 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         "models.realtime.PowerGear" => enum_call::<PowerGear>(args),
         "models.realtime.StearingWheelHeat" => enum_call::<StearingWheelHeat>(args),
         "models.realtime.SeatHeatVentState" => enum_call::<SeatHeatVentState>(args),
+        "models.realtime.AirRunState" => enum_call::<AirRunState>(args),
         "models.realtime.AirCirculationMode" => enum_call::<AirCirculationMode>(args),
         "models.realtime.VehicleRealtimeData" => base::model_call::<VehicleRealtimeData>(args),
         "models.realtime.VehicleRealtimeData.is_ready_raw" => {
@@ -1718,6 +1888,22 @@ mod tests {
     }
 
     #[test]
+    fn the_working_dict_lays_changes_over_the_input() {
+        let input = json!({"a": 1});
+        let mut values = Layered {
+            input: input.as_object().unwrap(),
+            changes: Vec::new(),
+        };
+        set_default(&mut values, "a", json!(2));
+        set_default(&mut values, "b", json!(3));
+        values.insert("b", json!(4));
+        values.insert("a", json!(5));
+        assert_eq!(values.get("a"), Some(&json!(5)));
+        assert_eq!(values.get("b"), Some(&json!(4)));
+        assert_eq!(values.changes.len(), 2);
+    }
+
+    #[test]
     fn contexts() {
         assert_eq!(context_energy_type(&json!(null)).unwrap(), EnergyType::Ev);
         assert_eq!(
@@ -1737,7 +1923,12 @@ mod tests {
             "AttributeError"
         );
         assert!(VehicleRealtimeData::parse(&json!({}), &json!([1])).is_err());
-        assert_eq!(split_hybrid_legs(&json!(5), &json!("x")).unwrap(), json!(5));
+        assert_eq!(
+            VehicleRealtimeData::parse(&json!(5), &json!("x"))
+                .unwrap_err()
+                .error_type,
+            "model_type"
+        );
     }
 
     #[test]
@@ -1745,7 +1936,8 @@ mod tests {
         let ready = |value: Value| VehicleRealtimeData::is_ready_raw(&value);
         assert!(!ready(json!(null)).unwrap());
         assert_eq!(ready(json!([1])).unwrap_err().exception, "AttributeError");
-        assert!(!ready(json!({"onlineState": 2.0, "time": 5})).unwrap());
+        assert!(!ready(json!({"onlineState": 0.0, "time": 5})).unwrap());
+        assert!(ready(json!({"onlineState": 2, "time": 5})).unwrap());
         assert!(ready(json!({"leftFrontTirepressure": "2.5"})).unwrap());
         assert!(ready(json!({"time": "9".repeat(50)})).unwrap());
         assert!(!ready(json!({"time": format!("-{}", "9".repeat(50))})).unwrap());
@@ -1786,12 +1978,17 @@ mod tests {
 
     #[test]
     fn properties_and_overflow() {
-        let data = parse(
-            json!({"fullHour": i64::MAX, "fullMinute": 1, "batteryHeatState": 2,
-                   "leftFrontDoorLock": 0, "rightFrontDoorLock": 2}),
+        let mut data = parse(
+            json!({"batteryHeatState": 2, "leftFrontDoorLock": 0, "rightFrontDoorLock": 2}),
             0,
         );
+        // Fields set by hand past what the sum can hold give no minutes.
+        data.full_hour = Some(i64::MAX);
+        data.full_minute = Some(1);
+        data.charge_start_time_hour = Some(i64::MIN);
+        data.charge_start_time_min = Some(0);
         assert_eq!(data.time_to_full_minutes(), None);
+        assert_eq!(data.time_to_scheduled_start_minutes(), None);
         assert_eq!(data.is_battery_heating(), Some(true));
         assert_eq!(data.is_locked(), Some(true));
         assert_eq!(data.is_charger_connected(), None);
@@ -1799,6 +1996,40 @@ mod tests {
             is_steering_wheel_heating(Some(StearingWheelHeat::Off)),
             Some(false)
         );
+    }
+
+    #[test]
+    fn minutes_python_cannot_fit_in_i64_are_unsupported() {
+        // pyBYD answers a larger int; openbyd refuses the payload, as it does
+        // an input integer beyond i64.
+        let context = json!({"energy_type": {"EnergyType": 0}});
+        let refused = |raw: Value| {
+            VehicleRealtimeData::parse(&raw, &context)
+                .unwrap_err()
+                .exception
+        };
+        for raw in [
+            json!({"fullHour": i64::MAX, "fullMinute": 1}),
+            json!({"chargeStartTimeHour": i64::MAX / 60 + 1, "chargeStartTimeMin": 0}),
+            json!({"chargeStartTimeHour": i64::MAX / 60, "chargeStartTimeMin": i64::MAX}),
+            json!({"chargeStartTimeHour": i64::MIN / 60 - 1, "chargeStartTimeMin": 0}),
+            json!({"chargeStartTimeHour": 1_u64 << 63, "chargeStartTimeMin": 0}),
+        ] {
+            assert_eq!(refused(raw.clone()), "Unsupported", "{raw}");
+        }
+        // Within i64, and with one side missing, the payload parses.
+        let largest = parse(
+            json!({"chargeStartTimeHour": i64::MAX / 60, "chargeStartTimeMin": i64::MAX % 60}),
+            0,
+        );
+        assert_eq!(largest.time_to_scheduled_start_minutes(), Some(i64::MAX));
+        let one_sided = parse(json!({"chargeStartTimeHour": i64::MAX}), 0);
+        assert_eq!(one_sided.time_to_scheduled_start_minutes(), None);
+        let sentinel = parse(
+            json!({"chargeStartTimeHour": -1, "chargeStartTimeMin": -1}),
+            0,
+        );
+        assert_eq!(sentinel.time_to_scheduled_start_minutes(), Some(-61));
     }
 
     #[test]
@@ -1817,6 +2048,29 @@ mod tests {
             StearingWheelHeat::Off
         );
         assert!(steering_wheel_heat(&json!(u64::MAX)).is_err());
+        // OnlineState: 0 is offline, any other positive int online; the
+        // text and float spellings of an unmapped value stay unknown.
+        assert_eq!(OnlineState::call(&json!(0)), OnlineState::Offline);
+        assert_eq!(OnlineState::call(&json!(7)), OnlineState::Online);
+        assert_eq!(OnlineState::call(&json!(u64::MAX)), OnlineState::Online);
+        assert_eq!(OnlineState::call(&json!(2.0)), OnlineState::Unknown);
+        assert_eq!(OnlineState::call(&json!(-2)), OnlineState::Unknown);
+        assert_eq!(OnlineState::Offline.name(), "OFFLINE");
+        assert_eq!(online_state(&json!(2)).unwrap(), OnlineState::Online);
+        assert_eq!(online_state(&json!("2")).unwrap(), OnlineState::Unknown);
+        assert_eq!(online_state(&json!(" 0 ")).unwrap(), OnlineState::Offline);
+        assert_eq!(online_state(&json!(true)).unwrap(), OnlineState::Online);
+        assert!(online_state(&json!(u64::MAX)).is_err());
+        let gear = |value: i64| {
+            VehicleRealtimeData::parse(
+                &json!({"powerGear": value, "onlineState": value}),
+                &json!(null),
+            )
+            .unwrap()
+        };
+        assert!(gear(2).is_vehicle_on() && gear(2).is_online());
+        assert!(!gear(1).is_vehicle_on());
+        assert!(!gear(0).is_online());
         assert_eq!(SeatHeatVentState::High.to_command_level(), 1);
         assert_eq!(
             enum_call::<SeatHeatVentState>(&json!({"value": 2})).unwrap(),

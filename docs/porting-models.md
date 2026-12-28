@@ -20,8 +20,8 @@ two files first; most models are the same shape with more fields.
    ```rust
    fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
        let values = own_before_validator(raw);                    // only if the class has one
-       let values = base::clean_byd_values(&values, KEY_ALIASES);  // BydBaseModel's before-validator
-       let mut fields = Fields::new(&values)?;                     // non-dict input fails here
+       static PLAN: Plan = Plan::new(KEY_ALIASES);                // the class's _KEY_ALIASES; &[] if none
+       let mut fields = Fields::planned(&PLAN, &values, &[])?;    // BydBaseModel's before-validator; non-dict input fails here
        let mut model = Self {
            raw: fields.raw(),
            soc: fields.opt("soc", coerce::int),
@@ -35,6 +35,40 @@ two files first; most models are the same shape with more fields.
        Ok(model)
    }
    ```
+   `Fields::planned(&PLAN, values, &[])` reads the same as
+   `Fields::new(&base::clean_byd_values(values, KEY_ALIASES))` but borrows
+   the input instead of copying it (twice), and faster: the model's first
+   successful parse records which keys its fields read (`base::Plan`), and
+   later parses fill those from one pass over the input instead of building
+   a hash table of it. So **read every field unconditionally, in the same
+   order every time**, as the struct literal above does: a read that depends
+   on the data still gives the right answer, but slowly (the plan tests in
+   `models/base/plan.rs` count such reads; add the model to their list).
+   `Fields::cleaned(values, aliases)` does the same without a plan.
+   Without a before-validator pass `raw` itself. A before-validator should
+   return the input unchanged when it has nothing to do (a `Cow`, or `raw`
+   itself) rather than a clone; one that only adds or replaces keys and
+   stashes its input as `raw`, like `VehicleRealtimeData`'s, returns just
+   those keys and passes them as the third argument:
+   `Fields::planned(&PLAN, raw, &changes)`.
+   Then give the struct its `raw` field back for the owned parse:
+   ```rust
+   fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+       Some(&mut self.raw)
+   }
+   ```
+   `BydModel::parse_owned` (used by the bindings and the client) calls
+   `parse`; when `raw` is the whole reply, `fields.raw()` returns an empty
+   map and `parse_owned` moves the reply into `raw_mut()` once `parse`
+   returns, instead of copying it. So **`parse` must not read `model.raw`**
+   (an after-validator that looks at `raw`, like `Vehicle`'s
+   `_fill_missing_pics`): such a model overrides `parse_reply` (not
+   `parse_owned`, which is derived from it) to return
+   `Self::parse(&raw, context).map(ParsedReply::copied)`. `parse_reply` also
+   tells the Python bindings whether `raw` is the reply itself, so they can
+   build the dump's `raw` from the caller's own objects. The parity call goes
+   through `parse_owned` and `into_dump`, so the recorded vectors catch a
+   model that breaks this.
 4. **Properties:** one `pub fn` per `@property` with the same name, and list
    them all in `BydModel::properties` with `base::properties([...])`.
 5. **Parity:** add the arm `"models.<file>.<Class>" => base::model_call::<Class>(args)`
@@ -49,6 +83,11 @@ two files first; most models are the same shape with more fields.
    generated from the class. Pass `contexts=[...]` if a validator reads `info.context`.
 6. Run `python parity/generate.py models_<file>`, `cargo test -p openbyd-protocol`,
    `python parity/dev_install.py` and `OPENBYD_FUZZ=20000 pytest python/tests/test_parity.py`.
+7. **Speed:** if the class has corpus payloads (`parity/corpus/<Class>.json`),
+   add it to `largest_of!` in `crates/openbyd-protocol/benches/protocol.rs`
+   and check it against pyBYD with `benches/compare_pybyd.py <Class>`. Parsing
+   runs for every reply, so avoid copying the input or allocating per field
+   in a validator (see `crates/openbyd-protocol/benches/README.md`).
 
 ## Shared helpers
 
@@ -79,8 +118,8 @@ Python (`parity/models_support.py`):
   pyBYD's integers are unbounded and openbyd's are `i64`, so a conversion such as
   `int(1e300)` gives an answer openbyd can only call `Unsupported`. Call it once at
   the end of a group module and every case whose pyBYD answer holds an integer
-  outside `(-bound, bound)` is left out of the recorded and fuzz sources (errors and
-  `raw` are not looked at). It filters on the answer; if a case must be dropped
+  outside `[-bound, bound)` (exactly i64 with the default bound) is left out of the
+  recorded and fuzz sources (errors and `raw` are not looked at). It filters on the answer; if a case must be dropped
   because of its input even when pyBYD raises, filter in the group, as
   `models_control` does for its event models.
 
@@ -176,8 +215,11 @@ Model behaviour (`BydBaseModel`):
 - **Integers are `i64`.** pydantic accepts arbitrarily large integers; openbyd
   answers those with the error kind `Unsupported`. Generated payloads keep JSON
   integers within `[-2^63, 2^64-1]` (what `serde_json::Value` holds) and values
-  that become a model `int` within `±2^53`, so property arithmetic stays in range
-  (`ChargingStatus::time_to_full_minutes` returns `None` on overflow).
+  that become a model `int` within `±2^53`, so property arithmetic stays in range.
+  Where a property's Python int would not fit (`hours * 60 + minutes` in
+  `time_to_full_minutes` and `time_to_scheduled_start_minutes`), parsing refuses the
+  payload as `Unsupported` too (`base::hours_and_minutes`), so a parsed model's
+  properties always hold; `skip_unrepresentable_integers` leaves those cases out.
 - **Timestamps before 3001.** `datetime.fromtimestamp` raises `OSError` on
   Windows from 3001-01-19 but works to year 9999 on Linux. openbyd ports the
   Linux behaviour (`ValueError` past 9999, `OSError` when `gmtime` overflows,

@@ -13,10 +13,12 @@
 //! The EU host identifies messages by `pushId`; `messageId` is accepted
 //! as a fallback.
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::base::{self, BydModel, Fields, PyDateTime, aliased};
+use super::base::{self, BydModel, Fields, Plan, PyDateTime, aliased};
 use crate::coerce::{self, IntOrStr, ValidationError};
 use crate::parity::{Args, Outcome, ParityError};
 
@@ -112,9 +114,13 @@ fn normalise_id(value: &Value) -> Result<Value, ValidationError> {
 }
 
 impl BydModel for VehicleMsgItemInfo {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             // `required` needs a `Default`; an error is reported by `finish`, so the 0 never escapes.
@@ -148,27 +154,32 @@ pub struct VehicleMsgListResponse {
 }
 
 /// `_unwrap_list`: accept a bare list (observed) or a dict wrapping the list.
-fn unwrap_list(values: &Value) -> Value {
+fn unwrap_list(values: &Value) -> Cow<'_, Value> {
     match values {
-        Value::Array(items) => json!({"messages": items, "raw": {"list": items}}),
+        Value::Array(items) => Cow::Owned(json!({"messages": items, "raw": {"list": items}})),
         Value::Object(map) if !map.contains_key("messages") => {
             for key in LIST_KEYS {
                 if let Some(items @ Value::Array(_)) = map.get(key) {
                     let mut merged = map.clone();
                     merged.insert("messages".to_owned(), items.clone());
-                    return Value::Object(merged);
+                    return Cow::Owned(Value::Object(merged));
                 }
             }
-            values.clone()
+            Cow::Borrowed(values)
         }
-        _ => values.clone(),
+        _ => Cow::Borrowed(values),
     }
 }
 
 impl BydModel for VehicleMsgListResponse {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(&unwrap_list(raw), &[]);
-        let mut fields = Fields::new(&values)?;
+        let values = unwrap_list(raw);
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             messages: fields.get("messages", Vec::new(), |value| {

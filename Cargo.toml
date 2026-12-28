@@ -6,18 +6,23 @@ members = [
     "crates/openbyd-client",
     "crates/openbyd-cli",
     "crates/openbyd-py",
+    "crates/openbyd-host",
+    "crates/openbyd-capi",
+    "crates/openbyd-node",
 ]
 
 [workspace.package]
-version = "0.0.1"
+version = "0.1.5"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Pho3niX90/openbyd"
 
 [workspace.dependencies]
-openbyd-crypto = { path = "crates/openbyd-crypto", version = "0.0.1" }
-openbyd-protocol = { path = "crates/openbyd-protocol", version = "0.0.1" }
-openbyd-client = { path = "crates/openbyd-client", version = "0.0.1" }
+wallclock = "0.1"
+openbyd-crypto = { path = "crates/openbyd-crypto", version = "0.1.5" }
+openbyd-protocol = { path = "crates/openbyd-protocol", version = "0.1.5" }
+openbyd-client = { path = "crates/openbyd-client", version = "0.1.5" }
+openbyd-host = { path = "crates/openbyd-host", version = "0.1.5" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

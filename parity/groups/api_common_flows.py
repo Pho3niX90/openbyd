@@ -11,7 +11,10 @@ from parity.api_support import (
     CODES,
     ODD_CODES,
     VIN,
+    date_reply,
     error_reply,
+    http_date,
+    random_offset,
     flow_oracle,
     ok_reply,
     random_reply,
@@ -106,7 +109,7 @@ def recorded():
     yield "api.common.post_token_json", scenario(replies=[ok], args=token_args(vin=None, user_type="2", inner={}))
     for not_supported in NOT_SUPPORTED:
         for extra in EXTRA_MAPS:
-            for code in ["1001", "1005", "5005", "6051", "8003", "6024", "1008", "6002"]:
+            for code in ["1001", "1002", "1011", "3001", "3003", "1005", "5005", "6051", "8003", "6024", "1008", "6002"]:
                 yield "api.common.post_token_json", scenario(
                     replies=[error_reply(code)],
                     args=token_args(not_supported_codes=not_supported, extra_code_map=extra, vin=None),
@@ -127,6 +130,34 @@ def recorded():
     )
     yield "api.common.post_vehicle_json", scenario(
         guest_vins={"": True}, replies=[error_reply("8003"), ok], args=vehicle_args(vin="")
+    )
+    # BYD's clock (#102): an offset stamps the request with our clock plus
+    # it, and rewrites the inner timeStamp, when there is one.
+    for offset in [60_000, -45_000, 1, 10**9]:
+        for args in [token_args(), token_args(now_ms=1234), token_args(inner={k: v for k, v in INNER.items()
+                                                                              if k != "timeStamp"})]:
+            yield "api.common.post_token_json", scenario(replies=[ok], args=args, server_time_offset_ms=offset)
+    # A reply's Date header moves the offset for the next request: the guest retry.
+    for drift in [0, 29_000, 31_000, -31_000, 3_600_000]:
+        yield "api.common.post_vehicle_json", scenario(
+            guest_vins={VIN: False}, replies=[date_reply(error_reply("1001"), http_date(1_700_000_000_000 + drift)), ok],
+            args=vehicle_args(),
+        )
+    yield "api.common.post_vehicle_json", scenario(
+        guest_vins={VIN: False}, server_time_offset_ms=90_000,
+        replies=[date_reply(error_reply("1001"), http_date(1_700_000_000_000)), ok], args=vehicle_args(),
+    )
+    # #119: owner_user_type=None omits userType for owners while keeping "1" for guests,
+    # and the role-flip retry is signed on the server clock.
+    for script in vehicle_scripts(ENDPOINT, ok):
+        yield "api.common.post_vehicle_json", scenario(**script, args=vehicle_args(owner_user_type=None))
+    yield "api.common.post_vehicle_json", scenario(
+        guest_vins={VIN: False}, server_time_offset_ms=90_000,
+        replies=[error_reply("1001"), ok], args=vehicle_args(owner_user_type=None),
+    )
+    yield "api.common.post_vehicle_json", scenario(
+        guest_vins={VIN: True}, server_time_offset_ms=-45_000,
+        replies=[error_reply("8003"), ok], args=vehicle_args(owner_user_type=None),
     )
 
 
@@ -154,6 +185,7 @@ def fuzz(rng):
         replies = [random_reply(rng, session) for _ in range(rng.choice([0, 1, 1, 1, 2]))]
         yield "api.common.post_token_json", {
             **base,
+            "server_time_offset_ms": random_offset(rng),
             "guest_vins": {},
             "user_type_settled": [],
             "replies": replies,
@@ -164,10 +196,15 @@ def fuzz(rng):
             },
         }
         script = random_vehicle_script(rng, session, common["endpoint"])
+        owner_type = rng.choice(["0", "0", None, None, "", random_text(rng, 2)])
+        vehicle_call_args = {**common, "vin": script["vin"]}
+        if rng.random() < 0.75:
+            vehicle_call_args["owner_user_type"] = owner_type
         yield "api.common.post_vehicle_json", {
             **base,
+            "server_time_offset_ms": random_offset(rng),
             "guest_vins": script["guest_vins"],
             "user_type_settled": [list(pair) for pair in script["user_type_settled"]],
             "replies": script["replies"],
-            "args": {**common, "vin": script["vin"]},
+            "args": vehicle_call_args,
         }

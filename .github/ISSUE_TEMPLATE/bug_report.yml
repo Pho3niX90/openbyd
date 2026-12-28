@@ -27,10 +27,13 @@ body:
       label: Area
       options:
         - Python package
+        - TypeScript or JavaScript package
+        - Java or Kotlin package
+        - .NET package
         - Rust crates
         - Command-line tool
         - Speed-up for pyBYD (pybyd_accel)
-        - Build, wheels or release
+        - Build, packages or release
         - Docs
         - Not sure
     validations:

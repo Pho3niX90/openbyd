@@ -12,8 +12,8 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use super::base::{self, BydModel, Fields};
-use super::command_gating::known_command_function_nos;
+use super::base::{self, BydModel, Fields, Plan};
+use super::command_gating::{known_command_function_nos, with_trunk_fallback};
 use crate::coerce::{self, ValidationError};
 use crate::parity::{Args, Outcome, ParityError};
 
@@ -66,7 +66,7 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
     FeatureSpec {
         key: "battery_heat",
         name: "Battery heating",
-        function_nos: &["10300002", "10100001"],
+        function_nos: &["10300002", "10100001", "10100002"],
         category: "command",
         description: "",
     },
@@ -260,6 +260,27 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
         description: "",
     },
     FeatureSpec {
+        key: "tpms",
+        name: "Tire pressure monitoring (TPMS)",
+        function_nos: &["1004"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
+        key: "direct_tpms",
+        name: "Direct tire pressure",
+        function_nos: &["10040001"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
+        key: "sentry",
+        name: "Sentry mode",
+        function_nos: &["1024"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
         key: "vehicle_health",
         name: "Vehicle health summary",
         function_nos: &["1023"],
@@ -302,9 +323,30 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
         description: "",
     },
     FeatureSpec {
+        key: "health_oil_pressure",
+        name: "Health: oil pressure system",
+        function_nos: &["10230006"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
         key: "health_esp",
         name: "Health: ESP",
         function_nos: &["10230007"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
+        key: "health_engine",
+        name: "Health: engine status",
+        function_nos: &["10230008"],
+        category: "sensor",
+        description: "",
+    },
+    FeatureSpec {
+        key: "health_coolant",
+        name: "Health: engine coolant temperature",
+        function_nos: &["10230009"],
         category: "sensor",
         description: "",
     },
@@ -334,9 +376,9 @@ pub const FEATURE_REGISTRY: &[FeatureSpec] = &[
 /// Latest-config `functionNo` values that are known but are not command gates
 /// or registry features (parent nodes, metadata, names seen in the app).
 const OTHER_KNOWN_FUNCTION_NOS: &[&str] = &[
-    "1002", "1003", "1004", "1010", "10100001", "1014", "1030", "1031", "1018", "1019", "1024",
-    "1025", "1032", "1033", "10020006", "10030012", "10030014", "10030015", "10030016", "10030017",
-    "10020001", "10020002", "10020003", "10020004", "10020005", "10030011", "10030013", "10040001",
+    "1002", "1003", "1010", "1014", "1030", "1031", "1018", "1019", "1024", "1025", "1032", "1033",
+    "10020006", "10030012", "10030014", "10030015", "10030016", "10030017", "10020001", "10020002",
+    "10020003", "10020004", "10020005", "10030011", "10030013",
 ];
 
 /// All latest-config `functionNo` values pyBYD knows: the command gates'
@@ -390,10 +432,14 @@ impl LatestConfigFunction {
 }
 
 impl BydModel for LatestConfigFunction {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     // No validator reads the context, so nested nodes get none.
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             code: fields.get("code", String::new(), coerce::string),
@@ -445,9 +491,13 @@ impl VehicleLatestConfig {
 }
 
 impl BydModel for VehicleLatestConfig {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             widget_config_id: fields.get("widget_config_id", String::new(), coerce::string),
@@ -557,6 +607,12 @@ pub struct VehicleCapabilities {
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub energy_analysis: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub tpms: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub direct_tpms: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub sentry: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub vehicle_health: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_tpms: Option<bool>,
@@ -569,7 +625,13 @@ pub struct VehicleCapabilities {
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_battery: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub health_oil_pressure: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_esp: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub health_engine: Option<bool>,
+    /// Capability flag (see [`FEATURE_REGISTRY`]).
+    pub health_coolant: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
     pub health_charging: Option<bool>,
     /// Capability flag (see [`FEATURE_REGISTRY`]).
@@ -620,13 +682,19 @@ impl VehicleCapabilities {
             "mobile_ota" => self.mobile_ota,
             "scheduled_departure" => self.scheduled_departure,
             "energy_analysis" => self.energy_analysis,
+            "tpms" => self.tpms,
+            "direct_tpms" => self.direct_tpms,
+            "sentry" => self.sentry,
             "vehicle_health" => self.vehicle_health,
             "health_tpms" => self.health_tpms,
             "health_steering" => self.health_steering,
             "health_srs" => self.health_srs,
             "health_powertrain" => self.health_powertrain,
             "health_battery" => self.health_battery,
+            "health_oil_pressure" => self.health_oil_pressure,
             "health_esp" => self.health_esp,
+            "health_engine" => self.health_engine,
+            "health_coolant" => self.health_coolant,
             "health_charging" => self.health_charging,
             "health_braking" => self.health_braking,
             "health_abs" => self.health_abs,
@@ -634,12 +702,30 @@ impl VehicleCapabilities {
         }
     }
 
-    /// Builds the capability flags from a latest-config reply.
+    /// Builds the capability flags from a latest-config reply alone.
+    ///
+    /// Without the car's learn info the trunk commands of a car that lists
+    /// neither read as unsupported; see [`Self::from_latest_config_with_learn_info`].
+    pub fn from_latest_config(vin: &str, latest: &VehicleLatestConfig) -> Self {
+        Self::from_latest_config_with_learn_info(vin, latest, None)
+            .expect("only learn info can fail")
+    }
+
+    /// Builds the capability flags from a latest-config reply and the car's
+    /// `vehicleFunLearnInfo` (pyBYD's `from_latest_config(..., learn_info=...)`).
     ///
     /// Flags are derived from `functionNo` alone, one per [`FEATURE_REGISTRY`]
-    /// row; `unknown_function_nos` lists what
+    /// row, except the trunk commands, which can fall back to `learn_info`
+    /// ([`with_trunk_fallback`]). `function_nos` is always what the car
+    /// declares, without the fallback; `unknown_function_nos` lists what
     /// [`registered_latest_config_function_nos`] does not know.
-    pub fn from_latest_config(vin: &str, latest: &VehicleLatestConfig) -> Self {
+    ///
+    /// Fails only when `trunkLearnInfo` is a non-empty string, list or dict.
+    pub fn from_latest_config_with_learn_info(
+        vin: &str,
+        latest: &VehicleLatestConfig,
+        learn_info: Option<&Map<String, Value>>,
+    ) -> Result<Self, ValidationError> {
         let mut function_nos = BTreeSet::new();
         let mut codes = BTreeSet::new();
         for item in latest.iter_functions() {
@@ -658,6 +744,10 @@ impl VehicleCapabilities {
             .iter()
             .filter(|function_no| !known.contains(function_no.as_str()))
             .collect();
+        let effective = with_trunk_fallback(
+            function_nos.iter().map(String::as_str).collect(),
+            learn_info,
+        )?;
         let mut values = Map::new();
         values.insert("vin".to_owned(), json!(vin));
         values.insert("source".to_owned(), json!("latest_config"));
@@ -665,14 +755,69 @@ impl VehicleCapabilities {
             let supported = spec
                 .function_nos
                 .iter()
-                .any(|function_no| function_nos.contains(*function_no));
+                .any(|function_no| effective.contains(*function_no));
             values.insert(spec.key.to_owned(), json!(supported));
         }
         values.insert("function_nos".to_owned(), json!(function_nos));
         values.insert("codes".to_owned(), json!(codes));
         values.insert("unknown_function_nos".to_owned(), json!(unknown));
         values.insert("raw".to_owned(), Value::Object(latest.raw.clone()));
-        Self::parse(&Value::Object(values), &Value::Null).expect("built from valid values")
+        Ok(Self::parse(&Value::Object(values), &Value::Null).expect("built from valid values"))
+    }
+
+    /// This map with what a shared guest's grant does not allow switched off
+    /// (pyBYD's `with_guest_permissions`): basic control without code
+    /// `"21"`, the location without `"31"`, charging without `"41"` and
+    /// battery heating without `"43"`. An owner, or a guest with no known
+    /// codes, keeps the map as it is.
+    pub fn with_guest_permissions(
+        &self,
+        is_shared: bool,
+        granted_codes: Option<&BTreeSet<String>>,
+    ) -> Self {
+        let mut masked = self.clone();
+        let Some(granted) = granted_codes.filter(|codes| is_shared && !codes.is_empty()) else {
+            return masked;
+        };
+        let off = Some(false);
+        if !granted.contains("21") {
+            for flag in [
+                &mut masked.lock,
+                &mut masked.unlock,
+                &mut masked.climate,
+                &mut masked.car_on,
+                &mut masked.steering_wheel_heat,
+                &mut masked.driver_seat_heat,
+                &mut masked.driver_seat_ventilation,
+                &mut masked.passenger_seat_heat,
+                &mut masked.passenger_seat_ventilation,
+                &mut masked.rear_left_seat_heat,
+                &mut masked.rear_right_seat_heat,
+                &mut masked.rear_left_seat_ventilation,
+                &mut masked.rear_right_seat_ventilation,
+                &mut masked.find_car,
+                &mut masked.flash_lights,
+                &mut masked.close_windows,
+                &mut masked.open_windows,
+                &mut masked.open_trunk,
+                &mut masked.close_trunk,
+                &mut masked.one_click_shutdown,
+                &mut masked.scheduled_departure,
+            ] {
+                *flag = off;
+            }
+        }
+        if !granted.contains("31") {
+            masked.location = off;
+        }
+        if !granted.contains("41") {
+            masked.start_charge = off;
+            masked.stop_charge = off;
+        }
+        if !granted.contains("43") {
+            masked.battery_heat = off;
+        }
+        masked
     }
 
     /// An unknown capability map (every flag `None`; strict consumers treat it as unavailable).
@@ -706,9 +851,13 @@ impl VehicleCapabilities {
 }
 
 impl BydModel for VehicleCapabilities {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let strings = |value: &Value| coerce::list(value, coerce::string);
         let model = Self {
             raw: fields.raw(),
@@ -746,13 +895,19 @@ impl BydModel for VehicleCapabilities {
             mobile_ota: fields.opt("mobile_ota", coerce::boolean),
             scheduled_departure: fields.opt("scheduled_departure", coerce::boolean),
             energy_analysis: fields.opt("energy_analysis", coerce::boolean),
+            tpms: fields.opt("tpms", coerce::boolean),
+            direct_tpms: fields.opt("direct_tpms", coerce::boolean),
+            sentry: fields.opt("sentry", coerce::boolean),
             vehicle_health: fields.opt("vehicle_health", coerce::boolean),
             health_tpms: fields.opt("health_tpms", coerce::boolean),
             health_steering: fields.opt("health_steering", coerce::boolean),
             health_srs: fields.opt("health_srs", coerce::boolean),
             health_powertrain: fields.opt("health_powertrain", coerce::boolean),
             health_battery: fields.opt("health_battery", coerce::boolean),
+            health_oil_pressure: fields.opt("health_oil_pressure", coerce::boolean),
             health_esp: fields.opt("health_esp", coerce::boolean),
+            health_engine: fields.opt("health_engine", coerce::boolean),
+            health_coolant: fields.opt("health_coolant", coerce::boolean),
             health_charging: fields.opt("health_charging", coerce::boolean),
             health_braking: fields.opt("health_braking", coerce::boolean),
             health_abs: fields.opt("health_abs", coerce::boolean),
@@ -806,7 +961,16 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
         "models.latest_config.VehicleCapabilities.from_latest_config" => {
             args.str("vin").and_then(|vin| {
                 let latest = VehicleLatestConfig::parse(args.value("latest"), &Value::Null)?;
-                let capabilities = VehicleCapabilities::from_latest_config(vin, &latest);
+                let learn_info = match args.0.get("learn_info") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Object(entries)) => Some(entries),
+                    Some(_) => {
+                        return Err(ParityError::bad_arguments("learn_info must be an object"));
+                    }
+                };
+                let capabilities = VehicleCapabilities::from_latest_config_with_learn_info(
+                    vin, &latest, learn_info,
+                )?;
                 Ok(json!({
                     "dump": capabilities.dump(),
                     "feature_report": capabilities.feature_report(),
@@ -820,6 +984,23 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
                 (Err(error), _) | (_, Err(error)) => Err(error),
             }
         }
+        "models.latest_config.VehicleCapabilities.with_guest_permissions" => (|| {
+            let capabilities = VehicleCapabilities::parse(args.value("raw"), context)?;
+            let is_shared = args.value("is_shared").as_bool().unwrap_or(false);
+            let granted: Option<BTreeSet<String>> = match args.value("granted_codes") {
+                Value::Null => None,
+                Value::Array(items) => Some(
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect(),
+                ),
+                _ => return Err(ParityError::bad_arguments("granted_codes must be a list")),
+            };
+            Ok(capabilities
+                .with_guest_permissions(is_shared, granted.as_ref())
+                .dump())
+        })(),
         "models.latest_config.VehicleCapabilities.feature_report" => {
             VehicleCapabilities::parse(args.value("raw"), context)
                 .map(|capabilities| {

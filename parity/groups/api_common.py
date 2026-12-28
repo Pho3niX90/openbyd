@@ -36,6 +36,7 @@ def constants() -> dict:
         "ENDPOINT_NOT_SUPPORTED_CODES": sorted(_common.ENDPOINT_NOT_SUPPORTED_CODES),
         "SERVICE_BUSY_CODES": sorted(_common.SERVICE_BUSY_CODES),
         "VEHICLE_UNREACHABLE_CODES": sorted(_common.VEHICLE_UNREACHABLE_CODES),
+        "USER_TYPE_OWNER": _common.USER_TYPE_OWNER,
         "USER_TYPE_GUEST": _common.USER_TYPE_GUEST,
         "GUEST_NOT_DECLARED_CODE": _common.GUEST_NOT_DECLARED_CODE,
         "NOT_A_GUEST_CODE": _common.NOT_A_GUEST_CODE,
@@ -72,7 +73,7 @@ def decode_respond_data(endpoint: str, response, content_key: str):
     return _common.decode_respond_data(endpoint=endpoint, response=response, content_key=content_key)
 
 
-CODES = ["0", "", "1001", "1002", "1005", "1008", "1010", "5005", "6002", "6024", "8003", "9999", " 1001"]
+CODES = ["0", "", "1001", "1002", "1011", "3001", "3003", "1005", "1008", "1010", "5005", "6002", "6024", "8003", "9999", " 1001"]
 API_CLASSES = [
     "BydApiError", "BydAuthenticationError", "BydSessionExpiredError", "BydRemoteControlError",
     "BydControlPasswordError", "BydEndpointNotSupportedError", "BydDataUnavailableError", "BydRateLimitError",

@@ -1,6 +1,6 @@
 # Contributing
 
-openbyd is a port of [pyBYD](https://github.com/jkaberg/pyBYD). That decides most of what belongs here: openbyd follows pyBYD and does not get ahead of it.
+openbyd is a port of [pyBYD](https://github.com/jkaberg/pyBYD). That decides most of what belongs here: openbyd follows pyBYD and does not get ahead of it. The one exception is a pull request already open on pyBYD, which openbyd may carry until pyBYD decides on it.
 
 It is not affiliated with, endorsed by or supported by BYD.
 

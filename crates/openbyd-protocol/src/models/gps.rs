@@ -1,9 +1,11 @@
 //! GPS information model (`pybyd/models/gps.py`).
 
+use std::borrow::Cow;
+
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::base::{self, BydModel, Fields, PyDateTime, aliased};
+use super::base::{self, BydModel, Fields, Plan, PyDateTime, aliased};
 use crate::coerce::{self, ValidationError};
 use crate::parity::Outcome;
 
@@ -34,24 +36,29 @@ pub struct GpsInfo {
 }
 
 /// `_flatten_nested_data`: merges the nested `data` dict the GPS endpoint wraps results in.
-fn flatten_nested_data(values: &Value) -> Value {
+fn flatten_nested_data(values: &Value) -> Cow<'_, Value> {
     match values {
         Value::Object(outer) => match outer.get("data") {
             Some(Value::Object(nested)) => {
                 let mut merged = outer.clone();
                 merged.extend(nested.clone());
-                Value::Object(merged)
+                Cow::Owned(Value::Object(merged))
             }
-            _ => values.clone(),
+            _ => Cow::Borrowed(values),
         },
-        _ => values.clone(),
+        _ => Cow::Borrowed(values),
     }
 }
 
 impl BydModel for GpsInfo {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(&flatten_nested_data(raw), &[]);
-        let mut fields = Fields::new(&values)?;
+        let values = flatten_nested_data(raw);
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             latitude: fields.opt("latitude", coerce::float),

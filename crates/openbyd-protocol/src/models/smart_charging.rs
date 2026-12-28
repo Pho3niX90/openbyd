@@ -16,11 +16,13 @@
 //! * `"e"`: every day
 //! * `"0,1,2,3,4"`: comma-separated weekday indices (`0` = Monday)
 
+use std::borrow::Cow;
+
 use chrono::NaiveTime;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
-use super::base::{self, BydModel, Fields, PyDateTime};
+use super::base::{self, BydModel, Fields, Plan, PyDateTime};
 use crate::coerce::{self, ValidationError};
 use crate::parity::Outcome;
 use crate::pyjson::{py_int_from_str, py_str};
@@ -135,16 +137,16 @@ const CHARGE_KEY_ALIASES: &[(&str, &str)] = &[
 /// `_capture_charge_until_full`: sets `chargeUntilFull` when the wire
 /// `endChargeTime` is `"full"`. It runs before the base cleaning pass, so the
 /// flag is also part of `raw`.
-fn capture_charge_until_full(values: &Value) -> Value {
+fn capture_charge_until_full(values: &Value) -> Cow<'_, Value> {
     if let Value::Object(map) = values
         && let Some(Value::String(end)) = map.get("endChargeTime")
         && coerce::py_strip(end).to_lowercase() == "full"
     {
         let mut map = map.clone();
         map.insert("chargeUntilFull".to_owned(), Value::Bool(true));
-        return Value::Object(map);
+        return Cow::Owned(Value::Object(map));
     }
-    values.clone()
+    Cow::Borrowed(values)
 }
 
 impl SmartChargeDto {
@@ -181,9 +183,14 @@ fn repeat_days(charge_way: Option<&str>) -> Option<Vec<i64>> {
 }
 
 impl BydModel for SmartChargeDto {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(&capture_charge_until_full(raw), CHARGE_KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        let values = capture_charge_until_full(raw);
+        static PLAN: Plan = Plan::new(CHARGE_KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, &values, &[])?;
         let model = Self {
             raw: fields.raw(),
             start_time: fields.get("start_time", None, |v| Ok(parse_hhmm(v))),
@@ -251,9 +258,13 @@ impl SmartJourneyDto {
 }
 
 impl BydModel for SmartJourneyDto {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, JOURNEY_KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(JOURNEY_KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             use_vehicle_time: fields.get("use_vehicle_time", None, |v| Ok(parse_hhmm(v))),
@@ -316,9 +327,13 @@ impl SmartChargingSchedule {
 }
 
 impl BydModel for SmartChargingSchedule {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, SCHEDULE_KEY_ALIASES);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(SCHEDULE_KEY_ALIASES);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),
@@ -360,9 +375,13 @@ pub struct AcCurrentLimit {
 }
 
 impl BydModel for AcCurrentLimit {
+    fn raw_mut(&mut self) -> Option<&mut serde_json::Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
-        let values = base::clean_byd_values(raw, &[]);
-        let mut fields = Fields::new(&values)?;
+        static PLAN: Plan = Plan::new(&[]);
+        let mut fields = Fields::planned(&PLAN, raw, &[])?;
         let model = Self {
             raw: fields.raw(),
             vin: fields.get("vin", String::new(), coerce::string),

@@ -18,18 +18,20 @@
 mod cookies;
 
 use std::fmt;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
-use hyper::header::{COOKIE, SET_COOKIE};
+use hyper::header::{COOKIE, DATE, SET_COOKIE};
 use hyper::{Request, Uri};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use openbyd_protocol::config::BydConfig;
+use openbyd_protocol::envelope::clock::sync_clock_from_header;
 use openbyd_protocol::envelope::{REQUEST_HEADERS, decode_response_body, encode_request_body};
 use openbyd_protocol::error::{Error, ErrorKind};
 use serde_json::{Map, Value};
@@ -144,6 +146,18 @@ struct Inner {
     pool: HttpPool,
     base_url: String,
     cookies: Mutex<CookieJar>,
+    /// pyBYD's `SecureTransport.server_time_offset_ms`.
+    server_time_offset_ms: AtomicI64,
+}
+
+/// The error a `Date` header whose numbers overflow gives: Python raises
+/// `OverflowError` out of `post_secure` (openbyd has no such kind, so it is
+/// the `ValueError` family's).
+pub(crate) fn clock_overflow(endpoint: &str) -> Error {
+    Error::new(
+        ErrorKind::ValueError,
+        format!("OverflowError: a number in the Date header from {endpoint} overflows"),
+    )
 }
 
 /// The production [`Env`]: one account's view of the network.
@@ -192,6 +206,7 @@ impl HttpEnv {
                 pool: pool.clone(),
                 base_url: base_url.into(),
                 cookies: Mutex::new(CookieJar::default()),
+                server_time_offset_ms: AtomicI64::new(0),
             }),
         }
     }
@@ -250,6 +265,20 @@ impl HttpEnv {
             .await
             .map_err(|error| failed(endpoint, &error))?;
         let status = response.status().as_u16();
+        // `_sync_clock_from_header(resp.headers.get("Date"))`, before the body is read.
+        let date = response.headers().get(DATE).map(|value| {
+            value
+                .as_bytes()
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect::<String>()
+        });
+        let offset = self.inner.server_time_offset_ms.load(Ordering::Relaxed);
+        let synced = sync_clock_from_header(date.as_deref(), self.now_ms(), offset)
+            .map_err(|_| clock_overflow(endpoint))?;
+        self.inner
+            .server_time_offset_ms
+            .store(synced, Ordering::Relaxed);
         {
             let mut jar = self.jar();
             let now = SystemTime::now();
@@ -272,6 +301,20 @@ impl HttpEnv {
     }
 }
 
+/// Where the production monotonic clocks start, in seconds.
+///
+/// pyBYD reads `time.monotonic()`, whose reference point is undefined and in
+/// practice is the system's boot, so it is never small. pyBYD's client starts
+/// its cooldown timestamps at 0.0 (`_mqtt_reauth_at`, for one) and compares
+/// them with that clock: `now - 0.0 < 60` is false from the first second.
+/// openbyd counts from an [`Instant`] taken in the process, so without this
+/// offset the first readings are near 0 and every such cooldown holds for the
+/// first minutes of a process (a decrypt failure then never logs in again).
+/// About eleven days: far more than any cooldown, backoff or TTL compared
+/// against a timestamp that starts at 0.0, and still exact to the nanosecond
+/// in an `f64`.
+pub const MONOTONIC_ORIGIN_S: f64 = 1_000_000.0;
+
 impl Env for HttpEnv {
     fn now_ms(&self) -> i64 {
         SystemTime::now()
@@ -281,7 +324,7 @@ impl Env for HttpEnv {
 
     fn monotonic(&self) -> f64 {
         static ORIGIN: OnceLock<Instant> = OnceLock::new();
-        ORIGIN.get_or_init(Instant::now).elapsed().as_secs_f64()
+        MONOTONIC_ORIGIN_S + ORIGIN.get_or_init(Instant::now).elapsed().as_secs_f64()
     }
 
     fn random_bytes(&self) -> [u8; 16] {
@@ -307,6 +350,7 @@ impl Env for HttpEnv {
         outer: &Map<String, Value>,
     ) -> Result<Value, Error> {
         let body = encode_request_body(outer);
+
         let timeout = self.inner.pool.timeout;
         let (status, text) = tokio::time::timeout(timeout, self.exchange(endpoint, body))
             .await
@@ -321,6 +365,10 @@ impl Env for HttpEnv {
                 )
             })??;
         decode_response_body(endpoint, status, &text)
+    }
+
+    fn server_time_offset_ms(&self) -> i64 {
+        self.inner.server_time_offset_ms.load(Ordering::Relaxed)
     }
 }
 
@@ -339,6 +387,22 @@ mod tests {
         assert_eq!(env.base_url(), "https://dilinkappoversea-eu.byd.auto");
         assert_eq!(env.pool().timeout(), DEFAULT_TIMEOUT);
         assert!(format!("{env:?}").contains("dilinkappoversea"));
+    }
+
+    #[test]
+    fn the_monotonic_clock_never_starts_near_zero() {
+        // Cooldowns start at 0.0, as pyBYD's do: a clock read early in a
+        // process must already be past the longest of them, jitter included.
+        let longest = crate::client::push::MQTT_RECOVERY_BACKOFF_MAX_S * 1.2;
+        assert!(MONOTONIC_ORIGIN_S > 100.0 * longest);
+        let env = HttpEnv::new(&HttpPool::new(), "http://127.0.0.1:1");
+        assert!(env.monotonic() >= MONOTONIC_ORIGIN_S);
+        let car = crate::car::SystemClock::new();
+        assert!(crate::car::Clock::monotonic(&car) >= MONOTONIC_ORIGIN_S);
+        assert!(
+            env.monotonic() - crate::client::push::MQTT_REAUTH_COOLDOWN_S > 0.0,
+            "a first decrypt failure must be able to log in again at once"
+        );
     }
 
     #[tokio::test]

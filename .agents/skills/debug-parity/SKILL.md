@@ -22,6 +22,7 @@ Most false alarms are a stale build or the wrong pyBYD.
 | `test_recorded_vectors_are_current[<group>]` | The vector file is not what the installed pyBYD answers now. Either the group's recorded cases changed and were not re-recorded, or pyBYD is at another commit. No Rust is involved. |
 | `test_recorded_cases_agree[<group>]`, `test_random_cases_agree[<group>]` | openbyd and the installed pyBYD differ. It prints the call, the arguments and both answers for the first ten cases. |
 | `test_every_oracle_has_a_case` | An oracle has no recorded or fuzz case. Add one. |
+| `test_pybyd_parity.py` | The cipher differs, or `bangcle.json` was recorded at another pin. After a pin move, run `python parity/gen_bangcle_vectors.py`. |
 | `test_surface.py` | A public pyBYD symbol has no parity call, or an entry in `parity/surface_exceptions.py` is stale. |
 
 A random failure from CI or the nightly run names its seed. Reproduce it with the same values:

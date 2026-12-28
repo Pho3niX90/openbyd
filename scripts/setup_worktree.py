@@ -4,13 +4,14 @@
     python scripts/setup_worktree.py              # environment, pinned pyBYD, extension
     python scripts/setup_worktree.py --no-build   # skip building the extension
 
-Makes ``.venv``, installs maturin, pytest and pyBYD at the commit named in
-``parity/UPSTREAM_COMMIT``, checks that this is the commit that got installed,
-and builds the extension into the environment with ``parity/dev_install.py``.
+Makes ``.venv``, installs maturin, what the tests need and pyBYD at the commit
+named in ``parity/UPSTREAM_COMMIT`` (from ``parity/UPSTREAM_REPO``), checks that
+this is the commit that got installed, and builds the extension into the
+environment with ``parity/dev_install.py``, which honours ``CARGO_TARGET_DIR``.
 Safe to run again: run it after the pin moves.
 
-Par3 runs it when it creates a worktree (``par3.json``), in the background, so
-an agent can start before it ends. ``.t3/setup-running`` holds this process's
+Par3 offers it as "Setup Worktree" (``par3.json``) and runs it in the background,
+so an agent can start before it ends. ``.t3/setup-running`` holds this process's
 PID while it works. It ends with ``.t3/setup-done``, or ``.t3/setup-failed``
 holding the end of the output of the step that failed.
 
@@ -30,8 +31,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 VENV = ROOT / ".venv"
 MARKERS = ROOT / ".t3"
-UPSTREAM_URL = "https://github.com/jkaberg/pyBYD"
-TOOLS = ["maturin>=1.9,<2", "pytest>=8", "pytest-cov>=5"]
+# What CI installs. SQLAlchemy is only for the tests of the replay exporter's
+# statements; Windows has no time zone database of its own.
+TOOLS = [
+    "maturin>=1.9,<2",
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-asyncio",
+    "sqlalchemy",
+    "psutil",
+    "tzdata; platform_system == 'Windows'",
+]
 
 # Prints the commit the installed pyBYD was built from, or nothing.
 INSTALLED_COMMIT = (
@@ -103,6 +113,7 @@ def setup(build: bool) -> None:
         raise StepFailed(f"Python 3.11 or newer is needed; this is {sys.version.split()[0]}.")
 
     pin = (ROOT / "parity" / "UPSTREAM_COMMIT").read_text(encoding="utf-8").strip()
+    repo = (ROOT / "parity" / "UPSTREAM_REPO").read_text(encoding="utf-8").strip()
     env = dict(os.environ)
     python = venv_python()
 
@@ -111,9 +122,9 @@ def setup(build: bool) -> None:
     env["VIRTUAL_ENV"] = str(VENV)
     env["PATH"] = str(python.parent) + os.pathsep + env.get("PATH", "")
 
-    pybyd = f"pybyd @ git+{UPSTREAM_URL}@{pin}"
+    pybyd = f"pybyd @ git+{repo}@{pin}"
     pip = [str(python), "-m", "pip", "install", "--disable-pip-version-check"]
-    run("Install maturin, pytest and the pinned pyBYD", [*pip, *TOOLS, pybyd], env)
+    run("Install the tools and the pinned pyBYD", [*pip, *TOOLS, pybyd], env)
     if installed_commit(python, env) != pin:
         # An environment that already had another commit keeps it without this.
         run("Replace pyBYD with the pinned commit", [*pip, "--force-reinstall", "--no-deps", pybyd], env)

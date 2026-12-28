@@ -6,12 +6,20 @@
 //!    its base's, and within a class the last defined runs first);
 //! 2. `BydBaseModel._clean_byd_values`: key aliases, sentinel stripping and
 //!    the `raw` copy ([`clean_byd_values`]);
-//! 3. one conversion per field, in declaration order ([`Fields`]);
+//! 3. one conversion per field, in declaration order ([`Fields`], which
+//!    a model builds with [`Fields::planned`] so that, after its first
+//!    successful parse, the reads follow the model's recorded [`Plan`]
+//!    instead of hashing every key);
 //! 4. the `mode="after"` validators, base first: `_normalise_sentinels`
 //!    ([`clear_if`]) and then the subclass's own.
 //!
 //! A Rust model does the same steps by hand in its [`BydModel::parse`]; see
 //! `gps.rs` and `charging.rs`, and `docs/porting-models.md`.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
+use std::sync::{Mutex, PoisonError};
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use serde::{Serialize, Serializer};
@@ -21,6 +29,10 @@ use crate::coerce::{
     self, Failures, IntEnum, ValidationError, py_decimal, py_is_digit, py_is_space, py_strip,
 };
 use crate::parity::{Args, Outcome, ParityError};
+
+mod plan;
+
+pub use plan::Plan;
 
 /// Strings the BYD API uses for "not available"; matched after `str.strip()`.
 pub const SENTINELS: &[&str] = &["", "--", "NaN", "nan"];
@@ -164,6 +176,26 @@ pub fn is_temp_sentinel(value: impl PyNumber) -> bool {
     value.to_f64() == -129.0
 }
 
+/// pyBYD's `hours * 60 + minutes` for a time split over two fields
+/// (`time_to_full_minutes`, `time_to_scheduled_start_minutes`): `None`
+/// unless both are known. Python's result is unbounded; one beyond `i64` is
+/// refused as `Unsupported`, as an input integer beyond `i64` is
+/// (docs/porting-models.md, "Representation limits"). The models that have
+/// such a property call it while parsing, so a parsed model always holds it.
+pub fn hours_and_minutes(
+    hours: Option<i64>,
+    minutes: Option<i64>,
+) -> Result<Option<i64>, ValidationError> {
+    let (Some(hours), Some(minutes)) = (hours, minutes) else {
+        return Ok(None);
+    };
+    hours
+        .checked_mul(60)
+        .and_then(|total| total.checked_add(minutes))
+        .map(Some)
+        .ok_or_else(|| ValidationError::raised("Unsupported", "int"))
+}
+
 /// One entry of a model's `_SENTINEL_RULES`: sets the field to `None` when the predicate holds.
 pub fn clear_if<T: Copy>(field: &mut Option<T>, predicate: impl Fn(T) -> bool) {
     if field.is_some_and(predicate) {
@@ -185,29 +217,57 @@ const UNIT_DISTANCES: &[(&str, &str)] = &[
     ("百英里", "100miles"),
 ];
 
-/// Python's `str.casefold()`, as far as it can turn text into one of the unit keys.
-fn casefold(text: &str) -> String {
-    let mut folded = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            'ſ' => folded.push('s'),
-            'ß' | 'ẞ' => folded.push_str("ss"),
-            'ﬀ' => folded.push_str("ff"),
-            'ﬁ' => folded.push_str("fi"),
-            'ﬂ' => folded.push_str("fl"),
-            'ﬃ' => folded.push_str("ffi"),
-            'ﬄ' => folded.push_str("ffl"),
-            'ﬅ' | 'ﬆ' => folded.push_str("st"),
-            other => folded.extend(other.to_lowercase()),
-        }
+/// Python's `str.casefold()` of one character, as far as it can turn text
+/// into one of the unit keys, passed to `push` character by character.
+fn casefold(c: char, mut push: impl FnMut(char)) {
+    match c {
+        'ſ' => push('s'),
+        'ß' | 'ẞ' => "ss".chars().for_each(push),
+        'ﬀ' => "ff".chars().for_each(push),
+        'ﬁ' => "fi".chars().for_each(push),
+        'ﬂ' => "fl".chars().for_each(push),
+        'ﬃ' => "ffi".chars().for_each(push),
+        'ﬄ' => "ffl".chars().for_each(push),
+        'ﬅ' | 'ﬆ' => "st".chars().for_each(push),
+        other => other.to_lowercase().for_each(push),
     }
-    folded
 }
 
-fn lookup<'a>(table: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
+/// The longest unit key in bytes (`百公里`); a longer folded key matches nothing.
+const UNIT_KEY_MAX: usize = 9;
+
+/// The canonical spelling for one part of a unit: the part with whitespace,
+/// `·` (and `.` when `drop_dots`) removed and case folded, looked up in
+/// `table`. Folds into a fixed buffer, giving up once the key is too long.
+fn lookup_unit(
+    table: &[(&str, &'static str)],
+    part: &str,
+    drop_dots: bool,
+) -> Option<&'static str> {
+    let mut key = [0u8; UNIT_KEY_MAX];
+    let mut len = 0;
+    let mut too_long = false;
+    for c in part.chars() {
+        if c == '·' || py_is_space(c) || (drop_dots && c == '.') {
+            continue;
+        }
+        casefold(c, |folded| {
+            let width = folded.len_utf8();
+            if len + width > UNIT_KEY_MAX {
+                too_long = true;
+            } else {
+                folded.encode_utf8(&mut key[len..len + width]);
+                len += width;
+            }
+        });
+        if too_long {
+            return None;
+        }
+    }
+    let key = &key[..len];
     table
         .iter()
-        .find(|(name, _)| *name == key)
+        .find(|(name, _)| name.as_bytes() == key)
         .map(|(_, canonical)| *canonical)
 }
 
@@ -219,25 +279,56 @@ fn lookup<'a>(table: &[(&str, &'a str)], key: &str) -> Option<&'a str> {
 /// `升/百公里` becomes `L/100km`, and a per-100-miles distance becomes
 /// `100miles`. A part it doesn't recognise is kept as sent, minus the `·`.
 pub fn normalize_unit(text: Option<&str>) -> Option<String> {
-    let text = text?.replace('·', "");
+    let text = text?;
+    // `·` is never `/`, so splitting first and dropping `·` per part is the same.
     let (quantity, separator, distance) = match text.split_once('/') {
         Some((quantity, distance)) => (quantity, "/", distance),
-        None => (text.as_str(), "", ""),
+        None => (text, "", ""),
     };
-    let squeeze = |part: &str| {
-        part.chars()
-            .filter(|c| !py_is_space(*c))
-            .collect::<String>()
+    // A part it doesn't recognise is kept as sent, minus the `·`.
+    let push_part = |unit: &mut String, canonical: Option<&str>, part: &str| match canonical {
+        Some(canonical) => unit.push_str(canonical),
+        None => unit.extend(part.chars().filter(|&c| c != '·')),
     };
-    let quantity_key = casefold(&squeeze(quantity).replace('.', ""));
-    let quantity = lookup(UNIT_QUANTITIES, &quantity_key).unwrap_or(quantity);
-    let distance = lookup(UNIT_DISTANCES, &casefold(&squeeze(distance))).unwrap_or(distance);
-    Some(format!("{quantity}{separator}{distance}"))
+    let mut unit = String::with_capacity(text.len());
+    push_part(
+        &mut unit,
+        lookup_unit(UNIT_QUANTITIES, quantity, true),
+        quantity,
+    );
+    unit.push_str(separator);
+    push_part(
+        &mut unit,
+        lookup_unit(UNIT_DISTANCES, distance, false),
+        distance,
+    );
+    Some(unit)
 }
 
 // ---------------------------------------------------------------------------
 // Datetimes
 // ---------------------------------------------------------------------------
+
+/// The wall-clock time of a datetime in a time zone, with the offset it has
+/// there: what `model_dump` shows and `timestamp()` is worked out from.
+impl From<&wallclock::DateTime> for PyDateTime {
+    fn from(zoned: &wallclock::DateTime) -> Self {
+        let local = chrono::NaiveDate::from_ymd_opt(zoned.year(), zoned.month(), zoned.day())
+            .and_then(|date| {
+                date.and_hms_micro_opt(
+                    zoned.hour(),
+                    zoned.minute(),
+                    zoned.second(),
+                    zoned.microsecond(),
+                )
+            })
+            .expect("a wallclock datetime is a calendar date and a time of day");
+        Self {
+            local,
+            offset_us: zoned.utcoffset().total_microseconds() as i64,
+        }
+    }
+}
 
 /// An aware Python `datetime`, as pyBYD's timestamp fields hold it.
 ///
@@ -259,6 +350,27 @@ impl PyDateTime {
             local,
             offset_us: 0,
         }
+    }
+
+    /// The same wall-clock time and offset as a [`wallclock::DateTime`], the
+    /// type that can be moved into a time zone (`astimezone`) and stepped
+    /// by calendar days as Python steps it.
+    ///
+    /// `None` where wallclock cannot hold it: a year outside 1 to 9999.
+    pub fn to_zoned(&self) -> Option<wallclock::DateTime> {
+        let offset = wallclock::TimeDelta::from_micros(i128::from(self.offset_us)).ok()?;
+        let tz = wallclock::Tz::fixed_delta(offset).ok()?;
+        let local = self.local;
+        wallclock::DateTime::new(local.year(), local.month(), local.day(), &tz)
+            .and_then(|date| {
+                date.with_time(
+                    local.hour(),
+                    local.minute(),
+                    local.second(),
+                    local.nanosecond() / 1000,
+                )
+            })
+            .ok()
     }
 
     /// The same instant as a chrono value. A sub-second offset is truncated to whole seconds.
@@ -717,6 +829,50 @@ pub fn ser_opt_int_enum<E: IntEnum, S: Serializer>(
 
 /// pydantic's `to_camel` alias generator, for ASCII field names.
 pub fn to_camel(snake: &str) -> String {
+    let mut buffer = vec![0; snake.len()];
+    camel_into(snake, &mut buffer).to_owned()
+}
+
+/// `to_camel(name)` for a field name, computed once per name and process.
+///
+/// pydantic builds a class's aliases when the class is defined; this is the
+/// same, done on first use. Each distinct name is converted once and kept
+/// for the life of the process (a few hundred short strings); a thread-local
+/// table keyed by the name's address answers repeat calls without locking.
+fn camel_alias(name: &'static str) -> &'static str {
+    type ByAddress = HashMap<(usize, usize), &'static str, KeyHashing>;
+    thread_local! {
+        static SEEN: RefCell<ByAddress> =
+            const { RefCell::new(HashMap::with_hasher(KeyHashing::Fast)) };
+    }
+    static INTERNED: Mutex<Option<HashMap<&'static str, &'static str>>> = Mutex::new(None);
+
+    let address = (name.as_ptr() as usize, name.len());
+    if let Some(camel) = SEEN.with(|seen| seen.borrow().get(&address).copied()) {
+        return camel;
+    }
+    let camel = {
+        let mut interned = INTERNED.lock().unwrap_or_else(PoisonError::into_inner);
+        *interned
+            .get_or_insert_with(HashMap::new)
+            .entry(name)
+            .or_insert_with(|| {
+                let camel = to_camel(name);
+                if camel == name {
+                    name
+                } else {
+                    Box::leak(camel.into_boxed_str())
+                }
+            })
+    };
+    SEEN.with(|seen| seen.borrow_mut().insert(address, camel));
+    camel
+}
+
+/// [`to_camel`] without allocating: the result is `snake` itself or written
+/// into `buffer`, which must hold at least `snake.len()` bytes (the camelCase
+/// form is never longer).
+fn camel_into<'b>(snake: &'b str, buffer: &'b mut [u8]) -> &'b str {
     let bytes = snake.as_bytes();
     let already_camel = bytes.first().is_some_and(u8::is_ascii_lowercase)
         && bytes.iter().all(u8::is_ascii_alphanumeric)
@@ -724,45 +880,47 @@ pub fn to_camel(snake: &str) -> String {
             .windows(2)
             .any(|pair| pair[0].is_ascii_digit() && pair[1].is_ascii_lowercase());
     if already_camel {
-        return snake.to_owned();
+        return snake;
     }
+    let out = &mut buffer[..bytes.len()];
     // str.title(): a letter is upper case after a non-letter, lower case otherwise.
-    let mut titled = Vec::with_capacity(bytes.len());
     let mut after_letter = false;
-    for &byte in bytes {
-        titled.push(if !byte.is_ascii_alphabetic() {
+    for (slot, &byte) in out.iter_mut().zip(bytes) {
+        *slot = if !byte.is_ascii_alphabetic() {
             byte
         } else if after_letter {
             byte.to_ascii_lowercase()
         } else {
             byte.to_ascii_uppercase()
-        });
+        };
         after_letter = byte.is_ascii_alphabetic();
     }
-    // re.sub('([0-9A-Za-z])_(?=[0-9A-Z])', r'\1', ...)
-    let mut pascal = Vec::with_capacity(titled.len());
-    let mut index = 0;
-    while index < titled.len() {
-        let byte = titled[index];
-        pascal.push(byte);
-        let next = titled.get(index + 1).copied();
-        let after = titled.get(index + 2).copied();
+    // re.sub('([0-9A-Za-z])_(?=[0-9A-Z])', r'\1', ...), compacting in place:
+    // the write position never passes the read position.
+    let (mut read, mut write) = (0, 0);
+    while read < out.len() {
+        let byte = out[read];
+        out[write] = byte;
+        write += 1;
+        let next = out.get(read + 1).copied();
+        let after = out.get(read + 2).copied();
         if byte.is_ascii_alphanumeric()
             && next == Some(b'_')
             && after.is_some_and(|c| c.is_ascii_digit() || c.is_ascii_uppercase())
         {
-            index += 2;
+            read += 2;
         } else {
-            index += 1;
+            read += 1;
         }
     }
+    let pascal = &mut out[..write];
     // re.sub('(^_*[A-Z])', lowercase, ...)
     if let Some(first) = pascal.iter().position(|&byte| byte != b'_')
         && pascal[first].is_ascii_uppercase()
     {
         pascal[first] = pascal[first].to_ascii_lowercase();
     }
-    String::from_utf8(pascal).expect("ASCII stays ASCII")
+    std::str::from_utf8(pascal).expect("only ASCII bytes were changed or removed")
 }
 
 /// `BydBaseModel._clean_dict`: applies key aliases (old → new, only when the
@@ -799,6 +957,41 @@ pub fn clean_byd_values(values: &Value, aliases: &[(&str, &str)]) -> Value {
     Value::Object(cleaned)
 }
 
+/// [`clean_byd_values`] as a table of borrowed entries for [`Fields`]:
+/// `entries` (with `changes` laid over it) after the key aliases, and `raw`
+/// pointing at `whole` unless the dict has its own. Sentinel values stay in
+/// the table, because a key alias moves a key only when the new key is
+/// absent *before* sentinels are dropped; [`Fields`] reads them as absent.
+fn clean_table<'a>(
+    entries: &'a Map<String, Value>,
+    changes: &'a [(&'a str, Value)],
+    whole: &'a Value,
+    aliases: &[(&'a str, &'a str)],
+) -> HashMap<&'a str, &'a Value, KeyHashing> {
+    let len = entries.len() + changes.len() + 1;
+    let mut table = HashMap::with_capacity_and_hasher(len, KeyHashing::for_len(len));
+    let changes = changes.iter().map(|(key, value)| (*key, value));
+    for (key, value) in entries
+        .iter()
+        .map(|(key, value)| (key.as_str(), value))
+        .chain(changes)
+    {
+        table.insert(key, value);
+    }
+    let has_own_raw = table.contains_key("raw");
+    for &(old, new) in aliases {
+        if !table.contains_key(new)
+            && let Some(value) = table.remove(old)
+        {
+            table.insert(new, value);
+        }
+    }
+    if !has_own_raw {
+        table.insert("raw", whole);
+    }
+    table
+}
+
 // ---------------------------------------------------------------------------
 // Reading fields
 // ---------------------------------------------------------------------------
@@ -833,9 +1026,163 @@ pub const fn aliased(name: &'static str, aliases: &'static [&'static str]) -> Fi
 /// `ValidationError` (which pydantic does not catch) stops the remaining
 /// conversions and wins; see [`Failures`].
 pub struct Fields<'a> {
-    values: &'a Map<String, Value>,
+    keys: Keys<'a>,
     camel_case: bool,
     failures: Failures,
+    /// Whether this reads the reply [`BydModel::parse_owned`] was given, so
+    /// [`Fields::raw`] may leave `raw` for it to move in.
+    owns_reply: bool,
+    /// Whether a read was skipped because an escaping error stopped the
+    /// reads, so this parse must not be recorded as the model's [`Plan`].
+    cut_short: bool,
+}
+
+/// The reply [`BydModel::parse_owned`] is parsing, by address, while it parses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    None,
+    /// Not yet read by a [`Fields`].
+    Offered(usize),
+    /// A [`Fields`] reads it, so its `raw` may be left empty.
+    Claimed(usize),
+    /// `raw` was left empty: `parse_owned` moves the reply in.
+    Taken,
+}
+
+thread_local! {
+    static REPLY: Cell<Reply> = const { Cell::new(Reply::None) };
+}
+
+/// Offers a reply for the length of one `parse_owned`, restoring what was
+/// offered before (so a parse inside a parse is unaffected) when dropped.
+struct Offer {
+    previous: Reply,
+}
+
+impl Offer {
+    fn new(reply: &Value) -> Self {
+        let address = std::ptr::from_ref(reply) as usize;
+        Self {
+            previous: REPLY.replace(Reply::Offered(address)),
+        }
+    }
+
+    fn taken(&self) -> bool {
+        REPLY.get() == Reply::Taken
+    }
+}
+
+impl Drop for Offer {
+    fn drop(&mut self) {
+        REPLY.set(self.previous);
+    }
+}
+
+/// Whether `values` is the offered reply, claiming it if so: the first
+/// [`Fields`] built on it is the model's own (nested models read parts of it).
+fn claim(values: &Value) -> bool {
+    let address = std::ptr::from_ref(values) as usize;
+    let claimed = REPLY.get() == Reply::Offered(address);
+    if claimed {
+        REPLY.set(Reply::Claimed(address));
+    }
+    claimed
+}
+
+/// Where [`Fields`] looks keys up.
+enum Keys<'a> {
+    /// A dict read as it is.
+    Plain(&'a Map<String, Value>),
+    /// A dict with `_clean_byd_values` applied, as a table of borrowed
+    /// entries; sentinels are still in it and read as absent.
+    Cleaned(HashMap<&'a str, &'a Value, KeyHashing>),
+    /// [`Keys::Cleaned`] for a model whose [`Plan`] is not recorded yet:
+    /// the reads are kept, to become the plan if this parse succeeds.
+    Recording {
+        table: HashMap<&'a str, &'a Value, KeyHashing>,
+        plan: &'static Plan,
+        reads: RefCell<Vec<Field>>,
+    },
+    /// The same dict read through the model's recorded [`Plan`].
+    Planned(plan::Planned<'a>),
+}
+
+/// Whether `_clean_dict` drops the value: null, or a string that is a sentinel after `str.strip()`.
+fn is_sentinel(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => SENTINELS.contains(&py_strip(text)),
+        _ => false,
+    }
+}
+
+/// Dicts up to this many keys are hashed with [`KeyHashing::Fast`]; larger
+/// ones with the standard library's seeded hash, so a reply with many
+/// crafted keys cannot make the table quadratic.
+const FAST_HASH_LIMIT: usize = 512;
+
+/// The hash of a [`Fields`] key table: a fast unseeded multiply-rotate hash
+/// for the small dicts BYD sends, the standard seeded one for anything bigger.
+#[derive(Clone)]
+enum KeyHashing {
+    Fast,
+    Seeded(RandomState),
+}
+
+impl KeyHashing {
+    fn for_len(len: usize) -> Self {
+        if len <= FAST_HASH_LIMIT {
+            Self::Fast
+        } else {
+            Self::Seeded(RandomState::new())
+        }
+    }
+}
+
+impl BuildHasher for KeyHashing {
+    type Hasher = KeyHasher;
+
+    fn build_hasher(&self) -> KeyHasher {
+        match self {
+            Self::Fast => KeyHasher::Fast(0),
+            Self::Seeded(state) => KeyHasher::Seeded(state.build_hasher()),
+        }
+    }
+}
+
+enum KeyHasher {
+    Fast(u64),
+    Seeded(DefaultHasher),
+}
+
+impl Hasher for KeyHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        const SEED: u64 = 0xf135_7aea_2e62_a9c5;
+        let mix = |hash: u64, word: u64| hash.wrapping_add(word).wrapping_mul(SEED);
+        match self {
+            Self::Fast(hash) => {
+                let (chunks, rest) = bytes.as_chunks::<8>();
+                for chunk in chunks {
+                    *hash = mix(*hash, u64::from_le_bytes(*chunk));
+                }
+                let mut word = [0u8; 8];
+                word[..rest.len()].copy_from_slice(rest);
+                *hash = mix(
+                    *hash,
+                    u64::from_le_bytes(word) ^ ((bytes.len() as u64) << 59),
+                );
+            }
+            Self::Seeded(hasher) => hasher.write(bytes),
+        }
+    }
+
+    fn finish(&self) -> u64 {
+        match self {
+            // The multiply leaves the entropy in the high bits; the table indexes by the low ones.
+            Self::Fast(hash) => hash.rotate_left(26),
+            Self::Seeded(hasher) => hasher.finish(),
+        }
+    }
 }
 
 impl<'a> Fields<'a> {
@@ -844,9 +1191,11 @@ impl<'a> Fields<'a> {
     pub fn new(values: &'a Value) -> Result<Self, ValidationError> {
         match values {
             Value::Object(values) => Ok(Self {
-                values,
+                keys: Keys::Plain(values),
                 camel_case: true,
                 failures: Failures::default(),
+                owns_reply: false,
+                cut_short: false,
             }),
             _ => Err(ValidationError::new("model_type")),
         }
@@ -859,20 +1208,115 @@ impl<'a> Fields<'a> {
         Ok(fields)
     }
 
-    fn find(&self, field: Field) -> Option<&'a Value> {
-        let from_alias = if field.aliases.is_empty() {
-            if self.camel_case {
-                self.values.get(&to_camel(field.name))
-            } else {
-                None
-            }
-        } else {
-            field
-                .aliases
-                .iter()
-                .find_map(|alias| self.values.get(*alias))
+    /// For a `BydBaseModel`: `BydBaseModel._clean_byd_values` (key aliases,
+    /// sentinel stripping, the `raw` copy) and then [`Fields::new`], the same
+    /// as `Fields::new(&clean_byd_values(values, aliases))` but without
+    /// copying the input.
+    pub fn cleaned(
+        values: &'a Value,
+        aliases: &[(&'a str, &'a str)],
+    ) -> Result<Self, ValidationError> {
+        match values {
+            Value::Object(entries) => Ok(Self::from_table(
+                clean_table(entries, &[], values, aliases),
+                claim(values),
+            )),
+            _ => Err(ValidationError::new("model_type")),
+        }
+    }
+
+    /// [`Fields::cleaned`] for a model whose before-validator adds or replaces
+    /// keys and stashes its input as `raw` (`VehicleRealtimeData`): the dict
+    /// is `values` with `changes` laid over it, and `raw` (unless the input
+    /// has its own) is `values` without the changes.
+    pub fn cleaned_with_changes(
+        values: &'a Value,
+        changes: &'a [(&'a str, Value)],
+        aliases: &[(&'a str, &'a str)],
+    ) -> Result<Self, ValidationError> {
+        match values {
+            Value::Object(entries) => Ok(Self::from_table(
+                clean_table(entries, changes, values, aliases),
+                claim(values),
+            )),
+            _ => Err(ValidationError::new("model_type")),
+        }
+    }
+
+    /// [`Fields::cleaned_with_changes`] for a model with a [`Plan`], which
+    /// holds the model's key aliases: the same answers, read through the
+    /// plan once the model's first parse has recorded it. `changes` is `&[]`
+    /// for a model whose before-validator adds no keys.
+    pub fn planned(
+        plan: &'static Plan,
+        values: &'a Value,
+        changes: &'a [(&'a str, Value)],
+    ) -> Result<Self, ValidationError> {
+        let Value::Object(entries) = values else {
+            return Err(ValidationError::new("model_type"));
         };
-        from_alias.or_else(|| self.values.get(field.name))
+        let keys = match plan.recorded() {
+            Some(recorded) => Keys::Planned(plan::Planned::new(
+                recorded,
+                plan.aliases(),
+                entries,
+                changes,
+                values,
+            )),
+            None => Keys::Recording {
+                table: clean_table(entries, changes, values, plan.aliases()),
+                plan,
+                reads: RefCell::new(Vec::new()),
+            },
+        };
+        Ok(Self {
+            keys,
+            camel_case: true,
+            failures: Failures::default(),
+            owns_reply: claim(values),
+            cut_short: false,
+        })
+    }
+
+    fn from_table(table: HashMap<&'a str, &'a Value, KeyHashing>, owns_reply: bool) -> Self {
+        Self {
+            keys: Keys::Cleaned(table),
+            camel_case: true,
+            failures: Failures::default(),
+            owns_reply,
+            cut_short: false,
+        }
+    }
+
+    fn lookup(&self, key: &str) -> Option<&'a Value> {
+        match &self.keys {
+            Keys::Plain(values) => values.get(key),
+            Keys::Cleaned(table) | Keys::Recording { table, .. } => {
+                table.get(key).copied().filter(|value| !is_sentinel(value))
+            }
+            Keys::Planned(planned) => planned.lookup(key),
+        }
+    }
+
+    fn find(&self, field: Field) -> Option<&'a Value> {
+        match &self.keys {
+            Keys::Planned(planned) => return planned.find(field),
+            Keys::Recording { reads, .. } => reads.borrow_mut().push(field),
+            Keys::Plain(_) | Keys::Cleaned(_) => {}
+        }
+        if field.aliases.is_empty() {
+            if self.camel_case {
+                let camel = camel_alias(field.name);
+                if camel != field.name
+                    && let Some(value) = self.lookup(camel)
+                {
+                    return Some(value);
+                }
+            }
+        } else if let Some(value) = field.aliases.iter().find_map(|alias| self.lookup(alias)) {
+            return Some(value);
+        }
+        self.lookup(field.name)
     }
 
     fn record(&mut self, error: ValidationError) {
@@ -892,6 +1336,7 @@ impl<'a> Fields<'a> {
     ) -> T {
         let field = field.into();
         if self.stopped() {
+            self.cut_short = true;
             return default;
         }
         let Some(value) = self.find(field) else {
@@ -922,21 +1367,74 @@ impl<'a> Fields<'a> {
         convert: impl FnOnce(&Value) -> Result<T, ValidationError>,
     ) -> T {
         let field = field.into();
-        if !self.stopped() && self.find(field).is_none() {
-            self.record(ValidationError::new("missing").at(field.name));
+        if self.stopped() {
+            self.cut_short = true;
             return T::default();
         }
-        self.get(field, T::default(), convert)
+        // One lookup whether the key is there or not, so the reads a
+        // [`Plan`] records do not depend on the data.
+        let Some(value) = self.find(field) else {
+            self.record(ValidationError::new("missing").at(field.name));
+            return T::default();
+        };
+        // The default is made before the conversion runs, as `get` takes it.
+        let default = T::default();
+        match convert(value) {
+            Ok(converted) => converted,
+            Err(error) => {
+                self.record(error.at(field.name));
+                default
+            }
+        }
     }
 
     /// The `raw: dict[str, Any]` field every `BydBaseModel` has.
+    ///
+    /// Under [`BydModel::parse_owned`], when `raw` is the whole reply, this
+    /// returns an empty map instead of a copy, and `parse_owned` moves the
+    /// reply in once the model is built ([`BydModel::raw_mut`]).
     pub fn raw(&mut self) -> Map<String, Value> {
-        self.get("raw", Map::new(), coerce::any_dict)
+        if self.owns_reply && !self.stopped() {
+            let whole = match REPLY.get() {
+                Reply::Claimed(address) => self
+                    .lookup("raw")
+                    .is_some_and(|raw| std::ptr::from_ref(raw) as usize == address),
+                _ => false,
+            };
+            if whole {
+                REPLY.set(Reply::Taken);
+                return Map::new();
+            }
+        }
+        // `self.get("raw", Map::new(), coerce::any_dict)`, without counting
+        // as a field read: whether `raw` is read depends on how the model is
+        // parsed (above), and a [`Plan`] needs the same reads every time.
+        if self.stopped() {
+            self.cut_short = true;
+            return Map::new();
+        }
+        match self.lookup("raw").map(coerce::any_dict) {
+            None => Map::new(),
+            Some(Ok(raw)) => raw,
+            Some(Err(error)) => {
+                self.record(error.at("raw"));
+                Map::new()
+            }
+        }
     }
 
-    /// The first error, if any field failed.
+    /// The first error, if any field failed. A parse that read every field
+    /// without an error records the model's [`Plan`] (if it has one and it
+    /// is not recorded yet).
     pub fn finish(self) -> Result<(), ValidationError> {
-        self.failures.finish()
+        let result = self.failures.finish();
+        if let Keys::Recording { plan, reads, .. } = self.keys
+            && result.is_ok()
+            && !self.cut_short
+        {
+            plan.record(&reads.into_inner());
+        }
+        result
     }
 }
 
@@ -951,6 +1449,64 @@ pub trait BydModel: Serialize + Sized {
     /// `Model.model_validate(raw, context=context)`. `context` is JSON null when there is none.
     fn parse(raw: &Value, context: &Value) -> Result<Self, ValidationError>;
 
+    /// [`BydModel::parse`] of a reply the caller does not need afterwards:
+    /// the same model, without copying the reply where the model keeps it.
+    ///
+    /// A model whose `raw` is the whole reply takes the reply itself; see
+    /// [`Fields::raw`] and [`BydModel::raw_mut`]. This is
+    /// [`BydModel::parse_reply`] without the flag; override that one, not
+    /// this, so callers of either get the same model.
+    fn parse_owned(raw: Value, context: &Value) -> Result<Self, ValidationError> {
+        Self::parse_reply(raw, context).map(|parsed| parsed.model)
+    }
+
+    /// [`BydModel::parse_owned`], also saying whether the model's `raw` is
+    /// the reply itself (moved in, so it holds exactly the reply given). The
+    /// Python bindings then build the dump's `raw` from the caller's own
+    /// objects instead of from the model.
+    ///
+    /// Override this in a model whose `parse` reads its own `raw` while the
+    /// model is built (`Vehicle`'s `_fill_missing_pics`): there `raw` cannot
+    /// be left empty for later, so parse by reference and report
+    /// `raw_is_reply: false`.
+    fn parse_reply(raw: Value, context: &Value) -> Result<ParsedReply<Self>, ValidationError> {
+        let offer = Offer::new(&raw);
+        let parsed = Self::parse(&raw, context);
+        let taken = offer.taken();
+        drop(offer);
+        let mut model = parsed?;
+        if taken {
+            match (model.raw_mut(), raw) {
+                (Some(slot), Value::Object(reply)) => *slot = reply,
+                // A model that cannot take it back is parsed again, copying.
+                (_, raw) => return Self::parse(&raw, context).map(ParsedReply::copied),
+            }
+        }
+        Ok(ParsedReply {
+            model,
+            raw_is_reply: taken,
+        })
+    }
+
+    /// The model's `raw` field, for [`BydModel::parse_owned`] and
+    /// [`BydModel::into_dump`]; `None` for a model without one.
+    fn raw_mut(&mut self) -> Option<&mut Map<String, Value>> {
+        None
+    }
+
+    /// [`BydModel::dump`] of a model not needed afterwards: moves `raw` into
+    /// the dump instead of copying it.
+    fn into_dump(mut self) -> Value {
+        let raw = self.raw_mut().map(std::mem::take);
+        let mut dump = self.dump();
+        if let (Some(raw), Value::Object(fields)) = (raw, &mut dump)
+            && let Some(slot) = fields.get_mut("raw")
+        {
+            *slot = Value::Object(raw);
+        }
+        dump
+    }
+
     /// Every `@property` of the Python class, by name, as JSON.
     fn properties(&self) -> Map<String, Value> {
         Map::new()
@@ -959,6 +1515,26 @@ pub trait BydModel: Serialize + Sized {
     /// `model_dump(mode="json")`.
     fn dump(&self) -> Value {
         serde_json::to_value(self).expect("models serialise to JSON")
+    }
+}
+
+/// A model from [`BydModel::parse_reply`], and where its `raw` came from.
+#[derive(Debug)]
+pub struct ParsedReply<M> {
+    /// The model, the same as [`BydModel::parse`] gives.
+    pub model: M,
+    /// Whether the model's `raw` is the reply itself, moved in: then the
+    /// dump's `raw` is exactly the reply that was parsed.
+    pub raw_is_reply: bool,
+}
+
+impl<M> ParsedReply<M> {
+    /// A model whose `raw` is not the reply itself (or that has none).
+    pub fn copied(model: M) -> Self {
+        Self {
+            model,
+            raw_is_reply: false,
+        }
     }
 }
 
@@ -971,10 +1547,15 @@ pub fn properties<const N: usize>(entries: [(&str, Value); N]) -> Map<String, Va
 }
 
 /// Answers a model's parity call: `{"raw", "context"}` in, `{"dump", "properties"}` out.
+///
+/// Goes through [`BydModel::parse_owned`] and [`BydModel::into_dump`], so
+/// every recorded vector checks them; they call [`BydModel::parse`] and
+/// [`BydModel::dump`] for everything but `raw`.
 pub(crate) fn model_call<M: BydModel>(args: &Value) -> Outcome {
     let args = Args(args);
-    let model = M::parse(args.value("raw"), args.value("context"))?;
-    Ok(json!({"dump": model.dump(), "properties": model.properties()}))
+    let model = M::parse_owned(args.value("raw").clone(), args.value("context"))?;
+    let properties = model.properties();
+    Ok(json!({"dump": model.into_dump(), "properties": properties}))
 }
 
 /// `BydBaseModel` itself, which has only the `raw` field.
@@ -985,6 +1566,10 @@ pub struct BydBaseModel {
 }
 
 impl BydModel for BydBaseModel {
+    fn raw_mut(&mut self) -> Option<&mut Map<String, Value>> {
+        Some(&mut self.raw)
+    }
+
     fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
         let values = clean_byd_values(raw, &[]);
         let mut fields = Fields::new(&values)?;
@@ -1078,6 +1663,46 @@ pub(crate) fn parity_call(name: &str, args: &Value) -> Option<Outcome> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn datetimes_go_to_wallclock_and_back() {
+        use chrono::NaiveDate;
+
+        let local = NaiveDate::from_ymd_opt(2026, 10, 24)
+            .unwrap()
+            .and_hms_micro_opt(8, 30, 15, 250)
+            .unwrap();
+        let fixed = super::PyDateTime {
+            local,
+            offset_us: 7_200_000_000,
+        };
+        let zoned = fixed.to_zoned().unwrap();
+        assert_eq!(zoned.isoformat(), "2026-10-24T08:30:15.000250+02:00");
+        assert_eq!(super::PyDateTime::from(&zoned), fixed);
+        // In a time zone it keeps the instant and takes the zone's offset.
+        let madrid = zoned
+            .astimezone(&wallclock::Tz::zone("Europe/Madrid").unwrap())
+            .unwrap();
+        assert_eq!(super::PyDateTime::from(&madrid), fixed);
+        let tokyo = zoned
+            .astimezone(&wallclock::Tz::zone("Asia/Tokyo").unwrap())
+            .unwrap();
+        assert_eq!(
+            super::PyDateTime::from(&tokyo).isoformat(),
+            "2026-10-24T15:30:15.000250+09:00"
+        );
+        // What wallclock cannot hold: a year outside 1 to 9999, an offset of a day.
+        let year_zero = NaiveDate::from_ymd_opt(0, 12, 31)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        assert!(super::PyDateTime::utc(year_zero).to_zoned().is_none());
+        let day_off = super::PyDateTime {
+            local,
+            offset_us: 86_400_000_000,
+        };
+        assert!(day_off.to_zoned().is_none());
+    }
+
     use super::*;
 
     #[test]
@@ -1244,6 +1869,190 @@ mod tests {
             ("missing", vec!["missing".to_owned()])
         );
         assert!(Fields::plain(&json!(1)).is_err());
+    }
+
+    /// Every key, alias and the `raw` field as `Fields` reads them.
+    fn read_all(mut fields: Fields<'_>, keys: &[&'static str]) -> Vec<Value> {
+        let mut read: Vec<Value> = keys
+            .iter()
+            .map(|key| fields.get(*key, json!("<absent>"), coerce::any))
+            .collect();
+        read.push(json!(fields.get("raw", Map::new(), coerce::any_dict)));
+        read.push(json!(fields.finish().map_err(|error| error.error_type)));
+        read
+    }
+
+    #[test]
+    fn cleaned_fields_read_like_clean_byd_values_then_new() {
+        const ALIASES: &[(&str, &str)] = &[("a", "b"), ("b", "c"), ("x", "y"), ("raw", "moved")];
+        const KEYS: &[&str] = &["a", "b", "c", "x", "y", "z", "moved", "some_field"];
+        let inputs = [
+            json!({"a": 1, "x": "--", "y": 2, "someField": " NaN ", "some_field": 3}),
+            json!({"b": null, "a": 5, "z": "  ", "raw": "--"}),
+            json!({"raw": {"own": 1}, "x": 1}),
+            json!({"raw": [1], "a": "nan"}),
+            json!({"raw": "kept", "c": 0}),
+            json!({}),
+        ];
+        for input in &inputs {
+            let cleaned = clean_byd_values(input, ALIASES);
+            let expected = read_all(Fields::new(&cleaned).unwrap(), KEYS);
+            let actual = read_all(Fields::cleaned(input, ALIASES).unwrap(), KEYS);
+            assert_eq!(actual, expected, "{input}");
+        }
+        assert!(Fields::cleaned(&json!([1]), &[]).is_err());
+        assert!(Fields::cleaned_with_changes(&json!(1), &[], &[]).is_err());
+
+        // Changes are laid over the input, but `raw` is the input without them.
+        let input = json!({"a": 1, "b": 2});
+        let changes = [("b", json!(3)), ("c", json!("--"))];
+        let mut fields = Fields::cleaned_with_changes(&input, &changes, &[]).unwrap();
+        assert_eq!(fields.get("b", 0, coerce::int), 3);
+        assert_eq!(fields.opt("c", coerce::int), None);
+        assert_eq!(Value::Object(fields.raw()), input);
+    }
+
+    /// A model that keeps `raw`; `SLOT`: whether it hands its `raw` field out.
+    #[derive(Debug, PartialEq, Serialize)]
+    struct Probe<const SLOT: bool> {
+        raw: Map<String, Value>,
+        a: i64,
+    }
+
+    impl<const SLOT: bool> BydModel for Probe<SLOT> {
+        fn raw_mut(&mut self) -> Option<&mut Map<String, Value>> {
+            SLOT.then_some(&mut self.raw)
+        }
+
+        fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
+            let mut fields = Fields::cleaned(raw, &[])?;
+            let model = Self {
+                raw: fields.raw(),
+                a: fields.get("a", 0, coerce::int),
+            };
+            fields.finish()?;
+            Ok(model)
+        }
+    }
+
+    fn same_both_ways<M: BydModel + std::fmt::Debug>(input: &Value) {
+        let by_reference = M::parse(input, &Value::Null);
+        let owned = M::parse_owned(input.clone(), &Value::Null);
+        assert_eq!(
+            owned.as_ref().err().map(|error| error.error_type),
+            by_reference.as_ref().err().map(|error| error.error_type),
+            "{input}"
+        );
+        if let (Ok(owned), Ok(by_reference)) = (owned, by_reference) {
+            assert_eq!(owned.into_dump(), by_reference.dump(), "{input}");
+        }
+    }
+
+    #[test]
+    fn parse_owned_and_into_dump_match_parse_and_dump() {
+        let inputs = [
+            json!({"a": 1, "b": "--"}),
+            json!({"raw": {"own": 1}, "a": 2}),
+            json!({"raw": "--", "a": 3}),
+            json!({"raw": [1]}),
+            json!({"a": "x"}),
+            json!({"a": 1e300, "raw": {}}),
+            json!([1]),
+            json!({}),
+        ];
+        for input in &inputs {
+            same_both_ways::<BydBaseModel>(input);
+            same_both_ways::<Probe<true>>(input);
+            same_both_ways::<Probe<false>>(input);
+        }
+    }
+
+    /// A model that reads its own `raw` while it is built, so it overrides
+    /// `parse_reply` to parse by reference (as `Vehicle` does).
+    #[derive(Debug, PartialEq, Serialize)]
+    struct ReadsRaw {
+        raw: Map<String, Value>,
+        keys: usize,
+    }
+
+    impl BydModel for ReadsRaw {
+        fn raw_mut(&mut self) -> Option<&mut Map<String, Value>> {
+            Some(&mut self.raw)
+        }
+
+        fn parse_reply(raw: Value, context: &Value) -> Result<ParsedReply<Self>, ValidationError> {
+            Self::parse(&raw, context).map(ParsedReply::copied)
+        }
+
+        fn parse(raw: &Value, _context: &Value) -> Result<Self, ValidationError> {
+            let mut fields = Fields::cleaned(raw, &[])?;
+            let raw = fields.raw();
+            fields.finish()?;
+            Ok(Self {
+                keys: raw.len(),
+                raw,
+            })
+        }
+    }
+
+    #[test]
+    fn parse_reply_says_whether_raw_is_the_reply() {
+        let reply = json!({"a": 1, "b": "--"});
+        // The whole reply is moved in.
+        let parsed = Probe::<true>::parse_reply(reply.clone(), &Value::Null).unwrap();
+        assert!(parsed.raw_is_reply);
+        assert_eq!(Value::Object(parsed.model.raw), reply);
+        // A model that cannot take it back copies, and says so.
+        let parsed = Probe::<false>::parse_reply(reply.clone(), &Value::Null).unwrap();
+        assert!(!parsed.raw_is_reply);
+        assert_eq!(Value::Object(parsed.model.raw), reply);
+        // The input's own `raw` key is not the reply.
+        let own = json!({"raw": {"own": 1}, "a": 2});
+        let parsed = Probe::<true>::parse_reply(own, &Value::Null).unwrap();
+        assert!(!parsed.raw_is_reply);
+        assert_eq!(Value::Object(parsed.model.raw), json!({"own": 1}));
+        let parsed = BydBaseModel::parse_reply(json!({"raw": "--"}), &Value::Null).unwrap();
+        assert!(!parsed.raw_is_reply && parsed.model.raw.is_empty());
+        // Failures stay failures.
+        assert!(Probe::<true>::parse_reply(json!([1]), &Value::Null).is_err());
+        // An override is what parse_owned uses too.
+        let parsed = ReadsRaw::parse_reply(reply.clone(), &Value::Null).unwrap();
+        assert!(!parsed.raw_is_reply);
+        assert_eq!(parsed.model.keys, 2);
+        let owned = ReadsRaw::parse_owned(reply.clone(), &Value::Null).unwrap();
+        assert_eq!(owned, ReadsRaw::parse(&reply, &Value::Null).unwrap());
+        assert_eq!(owned.keys, 2);
+    }
+
+    #[test]
+    fn a_parse_inside_a_parse_leaves_the_outer_offer_standing() {
+        let outer = json!({"a": 1});
+        let offer = Offer::new(&outer);
+        let inner = Probe::<true>::parse_owned(json!({"b": 2}), &Value::Null).unwrap();
+        assert_eq!(Value::Object(inner.raw), json!({"b": 2}));
+        assert!(!offer.taken());
+        // The outer reply is still offered: its own model leaves `raw` for the owner to fill.
+        let model = Probe::<true>::parse(&outer, &Value::Null).unwrap();
+        assert!(model.raw.is_empty() && offer.taken());
+    }
+
+    #[test]
+    fn a_large_dict_is_read_with_the_seeded_hash() {
+        let input: Map<String, Value> = (0..FAST_HASH_LIMIT + 10)
+            .map(|index| (format!("key{index}"), json!(index)))
+            .collect();
+        let input = Value::Object(input);
+        let mut fields = Fields::cleaned(&input, &[]).unwrap();
+        assert_eq!(fields.get("key7", 0, coerce::int), 7);
+        assert_eq!(fields.raw().len(), FAST_HASH_LIMIT + 10);
+    }
+
+    #[test]
+    fn camel_aliases_are_computed_once() {
+        let first = camel_alias("left_front_tire_pressure");
+        assert_eq!(first, "leftFrontTirePressure");
+        assert!(std::ptr::eq(first, camel_alias("left_front_tire_pressure")));
+        assert_eq!(camel_alias("soc"), "soc");
     }
 
     #[test]

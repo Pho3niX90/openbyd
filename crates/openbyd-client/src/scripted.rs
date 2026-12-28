@@ -21,25 +21,56 @@
 //! - The n-th random value (from 0) is `MD5("<seed>:<n>")`.
 //! - A reply is `{"reply": <outer reply>}` or
 //!   `{"transport_error": {"status_code": <int or null>}}`. Running out of
-//!   replies fails the request with [`ErrorKind::ScriptExhausted`].
+//!   replies fails the request with [`ErrorKind::ScriptExhausted`]. Either
+//!   may carry `"date"`, the HTTP `Date` header it came with: the server
+//!   clock offset follows it as pyBYD's `SecureTransport` follows the real
+//!   header, read against the scripted wall clock. Either may also carry
+//!   `"took"`, the seconds the request took: both clocks move on by that much
+//!   before the reply arrives, without a step.
+//!
+//! For the client parity tests ([`crate::client`]) it is also a
+//! [`ClientEnv`], with a timeline of MQTT deliveries ([`ScriptedMqtt`]):
+//!
+//! - each delivery has a time `at` (seconds of `slept`); it is delivered at
+//!   the first *delivery point* at or after that time: after a sleep, while
+//!   a [`ClientEnv::wait_for`] waits (up to its deadline), and when the test
+//!   calls [`ScriptedEnv::advance`] or [`ScriptedEnv::drain`]. Delivering
+//!   moves the clock forward to `at` when that is later. Each delivery is the
+//!   step `{"mqtt": index}`, or `{"mqtt_lost": index}` when no channel is
+//!   running to receive it;
+//! - a wait is the step `{"mqtt_wait": timeout}`; one that times out moves
+//!   the clock to its deadline and adds `{"mqtt_timeout": timeout}`;
+//! - a background task ([`ClientEnv::spawn`]) runs to its end right after
+//!   the delivery that started it;
+//! - starting the channel is `{"mqtt_start": {"bootstrap", "key",
+//!   "keepalive"}}` and succeeds unless the next entry of the start script
+//!   is `false`; stopping is `{"mqtt_stop": null}`, a key change
+//!   `{"mqtt_key": key}`;
+//! - the n-th `uniform(low, high)` (from 0) is `low + (high - low) * u`
+//!   with `u` the first 13 hex digits of `MD5("<seed>:uniform:<n>")` over
+//!   `16**13`.
 //!
 //! Not part of the public API.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::future::Future;
 use std::pin::pin;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context as TaskContext, Poll, Waker};
 
 use openbyd_protocol::config::BydConfig;
+use openbyd_protocol::envelope::clock::sync_clock_from_header;
 use openbyd_protocol::error::{Error, ErrorKind};
 use openbyd_protocol::hashing::md5_hex;
+use openbyd_protocol::models::base::BydModel;
+use openbyd_protocol::mqtt::{MqttBootstrap, MqttEvent};
 use openbyd_protocol::parity::{Args, Outcome, ParityError};
 use openbyd_protocol::session::Session;
 use serde_json::{Map, Value, json};
 
 use crate::api::Context;
-use crate::env::Env;
+use crate::env::{BoxFuture, ClientEnv, Env, MqttSink};
 
 /// One scripted answer to a `post_secure`.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,20 +107,132 @@ impl Reply {
     }
 }
 
-#[derive(Debug, Default)]
+/// What one scripted MQTT delivery carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MqttDelivery {
+    /// A decrypted event.
+    Event(MqttEvent),
+    /// A message that did not decrypt with an unconfirmed key.
+    DecryptError,
+    /// A refused CONNACK, the n-th in a row.
+    ConnackRefused(u32),
+    /// An accepted CONNACK.
+    Connected,
+}
+
+/// One entry of the MQTT timeline: what arrives, and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptedMqtt {
+    /// Its position in the script, as the trace names it.
+    pub index: usize,
+    /// Seconds of `slept` at which it arrives.
+    pub at: f64,
+    /// What arrives.
+    pub delivery: MqttDelivery,
+}
+
+impl ScriptedMqtt {
+    /// Reads the timeline: null, or a list of `{"at": seconds, ...}`
+    /// objects with one of `"event": {event, vin, topic, payload}`,
+    /// `"decrypt_error": true`, `"connack_refused": n` or `"connected": true`.
+    pub fn from_json(entries: &Value) -> Result<Vec<Self>, ParityError> {
+        let entries = match entries {
+            Value::Null => return Ok(Vec::new()),
+            Value::Array(entries) => entries,
+            _ => return Err(ParityError::bad_arguments("mqtt must be a list")),
+        };
+        entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let at = entry.get("at").and_then(Value::as_f64).ok_or_else(|| {
+                    ParityError::bad_arguments("an MQTT entry needs a numeric at")
+                })?;
+                let delivery = if let Some(event) = entry.get("event") {
+                    MqttDelivery::Event(
+                        MqttEvent::parse(event, &Value::Null)
+                            .map_err(|_| ParityError::bad_arguments("not an MQTT event"))?,
+                    )
+                } else if entry.get("decrypt_error").is_some() {
+                    MqttDelivery::DecryptError
+                } else if let Some(count) = entry.get("connack_refused") {
+                    MqttDelivery::ConnackRefused(
+                        count
+                            .as_u64()
+                            .and_then(|count| u32::try_from(count).ok())
+                            .ok_or_else(|| {
+                                ParityError::bad_arguments("connack_refused is a count")
+                            })?,
+                    )
+                } else if entry.get("connected").is_some() {
+                    MqttDelivery::Connected
+                } else {
+                    return Err(ParityError::bad_arguments("unknown MQTT entry"));
+                };
+                Ok(Self {
+                    index,
+                    at,
+                    delivery,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The `Date` header of each script entry (`"date"`), if any.
+pub fn dates_from_json(entries: &[Value]) -> Vec<Option<String>> {
+    entries
+        .iter()
+        .map(|entry| entry.get("date").and_then(Value::as_str).map(str::to_owned))
+        .collect()
+}
+
+/// How long each script entry took to arrive (`"took"`, 0 when absent).
+pub fn durations_from_json(entries: &[Value]) -> Vec<f64> {
+    entries
+        .iter()
+        .map(|entry| entry.get("took").and_then(Value::as_f64).unwrap_or(0.0))
+        .collect()
+}
+
+#[derive(Default)]
 struct State {
     slept: f64,
     draws: u64,
+    uniform_draws: u64,
     replies: VecDeque<Reply>,
+    /// The `Date` header that comes with each reply.
+    dates: VecDeque<Option<String>>,
+    /// The seconds each reply took.
+    durations: VecDeque<f64>,
+    server_time_offset_ms: i64,
     steps: Vec<Value>,
+    mqtt: VecDeque<ScriptedMqtt>,
+    mqtt_starts: VecDeque<bool>,
+    running: bool,
+    sink: Option<Weak<dyn MqttSink>>,
+    spawned: VecDeque<BoxFuture<'static, ()>>,
+    stalled: bool,
 }
 
 /// An [`Env`] that answers from a script and records every request and sleep.
-#[derive(Debug)]
 pub struct ScriptedEnv {
     now_ms: i64,
     seed: String,
     state: Mutex<State>,
+}
+
+impl fmt::Debug for ScriptedEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state();
+        f.debug_struct("ScriptedEnv")
+            .field("now_ms", &self.now_ms)
+            .field("seed", &self.seed)
+            .field("slept", &state.slept)
+            .field("replies", &state.replies.len())
+            .field("mqtt", &state.mqtt.len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl ScriptedEnv {
@@ -121,9 +264,117 @@ impl ScriptedEnv {
         self.state().steps.push(step);
     }
 
+    /// Gives the replies `Date` headers, in order (see [`dates_from_json`]).
+    pub fn with_dates(self, dates: Vec<Option<String>>) -> Self {
+        self.state().dates = dates.into();
+        self
+    }
+
+    /// Makes the replies take that many seconds, in order (see [`durations_from_json`]).
+    pub fn with_durations(self, durations: Vec<f64>) -> Self {
+        self.state().durations = durations.into();
+        self
+    }
+
+    /// Sets the server clock offset, as earlier replies would have.
+    pub fn set_server_time_offset_ms(&self, offset_ms: i64) {
+        self.state().server_time_offset_ms = offset_ms;
+    }
+
     /// How many replies the flow did not use.
     pub fn unused_replies(&self) -> usize {
         self.state().replies.len()
+    }
+
+    /// Adds the MQTT timeline and the start script (one entry per start:
+    /// `false` makes that start fail; starts beyond the script succeed).
+    pub fn with_mqtt(self, mqtt: Vec<ScriptedMqtt>, starts: Vec<bool>) -> Self {
+        {
+            let mut state = self.state();
+            state.mqtt = mqtt.into();
+            state.mqtt_starts = starts.into();
+        }
+        self
+    }
+
+    /// Makes the MQTT channel run with `sink`, without a step: a parity
+    /// call's starting state.
+    pub fn install_mqtt(&self, sink: Weak<dyn MqttSink>) {
+        let mut state = self.state();
+        state.running = true;
+        state.sink = Some(sink);
+    }
+
+    /// How many MQTT deliveries are still to come.
+    pub fn unused_mqtt(&self) -> usize {
+        self.state().mqtt.len()
+    }
+
+    /// Whether a background task waited on something the script cannot give.
+    pub fn stalled(&self) -> bool {
+        self.state().stalled
+    }
+
+    /// Lets `seconds` pass without a sleep, as time passes between two calls
+    /// (the step `{"advance": seconds}`), delivering what arrives meanwhile.
+    pub fn advance(&self, seconds: f64) {
+        let limit = {
+            let mut state = self.state();
+            state.slept += seconds;
+            state.steps.push(json!({ "advance": seconds }));
+            state.slept
+        };
+        while self.deliver_one(limit) {}
+    }
+
+    /// Delivers everything still to come, in order.
+    pub fn drain(&self) {
+        while self.deliver_one(f64::INFINITY) {}
+    }
+
+    /// Delivers the next MQTT entry if it arrives by `limit`, then runs the
+    /// background tasks it started. `false` when nothing was due.
+    fn deliver_one(&self, limit: f64) -> bool {
+        let (entry, sink) = {
+            let mut state = self.state();
+            if state.mqtt.front().is_none_or(|entry| entry.at > limit) {
+                return false;
+            }
+            let entry = state.mqtt.pop_front().expect("checked above");
+            if entry.at > state.slept {
+                state.slept = entry.at;
+            }
+            let sink = if state.running {
+                state.sink.as_ref().and_then(Weak::upgrade)
+            } else {
+                None
+            };
+            let kind = if sink.is_some() { "mqtt" } else { "mqtt_lost" };
+            state.steps.push(json!({ kind: entry.index }));
+            (entry, sink)
+        };
+        if let Some(sink) = sink {
+            match &entry.delivery {
+                MqttDelivery::Event(event) => sink.on_event(event),
+                MqttDelivery::DecryptError => sink.on_decrypt_error(),
+                MqttDelivery::ConnackRefused(count) => sink.on_connack_refused(*count),
+                MqttDelivery::Connected => sink.on_connected(),
+            }
+            self.run_spawned();
+        }
+        true
+    }
+
+    /// Runs the queued background tasks to their end, in order.
+    fn run_spawned(&self) {
+        loop {
+            let Some(task) = self.state().spawned.pop_front() else {
+                return;
+            };
+            if block_on(task).is_none() {
+                self.state().stalled = true;
+            }
+        }
     }
 }
 
@@ -152,9 +403,13 @@ impl Env for ScriptedEnv {
     }
 
     async fn sleep(&self, seconds: f64) {
-        let mut state = self.state();
-        state.slept += seconds;
-        state.steps.push(json!({ "sleep": seconds }));
+        let limit = {
+            let mut state = self.state();
+            state.slept += seconds;
+            state.steps.push(json!({ "sleep": seconds }));
+            state.slept
+        };
+        while self.deliver_one(limit) {}
     }
 
     async fn post_secure(
@@ -162,10 +417,23 @@ impl Env for ScriptedEnv {
         endpoint: &str,
         outer: &Map<String, Value>,
     ) -> Result<Value, Error> {
+        let now_ms = {
+            let mut state = self.state();
+            state
+                .steps
+                .push(json!({ "post": endpoint, "outer": outer }));
+            state.slept += state.durations.pop_front().unwrap_or(0.0);
+            drop(state);
+            self.now_ms()
+        };
         let mut state = self.state();
-        state
-            .steps
-            .push(json!({ "post": endpoint, "outer": outer }));
+        if !state.replies.is_empty()
+            && let Some(Some(date)) = state.dates.pop_front()
+        {
+            let offset = state.server_time_offset_ms;
+            state.server_time_offset_ms = sync_clock_from_header(Some(&date), now_ms, offset)
+                .map_err(|_| crate::http::clock_overflow(endpoint))?;
+        }
         match state.replies.pop_front() {
             None => Err(Error::new(
                 ErrorKind::ScriptExhausted,
@@ -178,6 +446,94 @@ impl Env for ScriptedEnv {
                 endpoint,
             )),
         }
+    }
+
+    fn server_time_offset_ms(&self) -> i64 {
+        self.state().server_time_offset_ms
+    }
+}
+
+impl ClientEnv for ScriptedEnv {
+    async fn wait_for<'a, T: Send + 'a>(
+        &'a self,
+        mut future: BoxFuture<'a, T>,
+        timeout: f64,
+    ) -> Option<T> {
+        let deadline = {
+            let mut state = self.state();
+            state.steps.push(json!({ "mqtt_wait": timeout }));
+            state.slept + timeout
+        };
+        let mut cx = TaskContext::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(value) = future.as_mut().poll(&mut cx) {
+                return Some(value);
+            }
+            if !self.deliver_one(deadline) {
+                break;
+            }
+        }
+        let mut state = self.state();
+        if deadline > state.slept {
+            state.slept = deadline;
+        }
+        state.steps.push(json!({ "mqtt_timeout": timeout }));
+        None
+    }
+
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.state().spawned.push_back(task);
+    }
+
+    fn uniform(&self, low: f64, high: f64) -> f64 {
+        let draw = {
+            let mut state = self.state();
+            state.uniform_draws += 1;
+            state.uniform_draws - 1
+        };
+        let hex = md5_hex(&format!("{}:uniform:{draw}", self.seed));
+        let unit =
+            u64::from_str_radix(&hex[..13], 16).expect("md5_hex gives hex") as f64 / 16f64.powi(13);
+        low + (high - low) * unit
+    }
+
+    async fn start_mqtt(
+        &self,
+        bootstrap: &MqttBootstrap,
+        decrypt_key: &str,
+        keepalive: i64,
+        sink: Weak<dyn MqttSink>,
+    ) -> Result<(), Error> {
+        let mut state = self.state();
+        state.steps.push(json!({"mqtt_start": {
+            "bootstrap": bootstrap.dump(),
+            "key": decrypt_key,
+            "keepalive": keepalive,
+        }}));
+        if !state.mqtt_starts.pop_front().unwrap_or(true) {
+            return Err(Error::new(
+                ErrorKind::BydError,
+                "scripted MQTT start failure",
+            ));
+        }
+        state.running = true;
+        state.sink = Some(sink);
+        Ok(())
+    }
+
+    fn stop_mqtt(&self) {
+        let mut state = self.state();
+        state.steps.push(json!({ "mqtt_stop": null }));
+        state.running = false;
+        state.sink = None;
+    }
+
+    fn mqtt_running(&self) -> bool {
+        self.state().running
+    }
+
+    fn update_mqtt_key(&self, decrypt_key: &str) {
+        self.state().steps.push(json!({ "mqtt_key": decrypt_key }));
     }
 }
 
@@ -226,15 +582,23 @@ impl Scenario {
     /// Reads a flow parity call's arguments.
     pub fn from_args(args: &Value) -> Result<Self, ParityError> {
         let call = Args(args);
-        let replies = call
+        let entries = call
             .value("replies")
             .as_array()
-            .ok_or_else(|| ParityError::bad_arguments("replies must be a list"))?
+            .ok_or_else(|| ParityError::bad_arguments("replies must be a list"))?;
+        let replies = entries
             .iter()
             .map(Reply::from_json)
             .collect::<Result<Vec<_>, _>>()?;
         let seed = call.str("seed")?;
-        let env = ScriptedEnv::new(call.i64("now_ms")?, seed, replies);
+        let env = ScriptedEnv::new(call.i64("now_ms")?, seed, replies)
+            .with_dates(dates_from_json(entries))
+            .with_durations(durations_from_json(entries));
+        // The transport's clock offset before the flow (default 0).
+        match call.value("server_time_offset_ms") {
+            Value::Null => {}
+            _ => env.set_server_time_offset_ms(call.i64("server_time_offset_ms")?),
+        }
         let object = |key: &str| {
             call.value(key)
                 .as_object()

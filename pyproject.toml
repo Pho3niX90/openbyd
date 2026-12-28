@@ -28,6 +28,10 @@ Upstream = "https://github.com/jkaberg/pyBYD"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-cov>=5"]
+# The benchmark suite in bench/. It also needs pyBYD at the commit in
+# parity/UPSTREAM_COMMIT, installed separately: PyPI does not accept a
+# package whose metadata points at a git URL.
+bench = ["psutil>=5.9"]
 
 [tool.maturin]
 manifest-path = "crates/openbyd-py/Cargo.toml"
@@ -38,6 +42,7 @@ include = [{ path = "LICENSE", format = "sdist" }]
 [tool.pytest.ini_options]
 testpaths = ["python/tests"]
 pythonpath = ["."]
+asyncio_default_fixture_loop_scope = "function"
 
 # Coverage of the pure-Python files. The tests import the installed wheel, so
 # the paths below map site-packages back to the source tree.

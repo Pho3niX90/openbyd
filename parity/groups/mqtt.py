@@ -17,6 +17,7 @@ import copy
 import json
 import logging
 import random
+import ssl
 from typing import Any
 from unittest import mock
 
@@ -123,6 +124,20 @@ def runtime_messages(decrypt_key_hex: str, steps: list[dict]) -> dict:
 @group.oracle("mqtt.parse_broker")
 def parse_broker(raw_broker: str):
     return list(_mqtt._parse_broker(raw_broker))
+
+
+@group.oracle("mqtt.build_tls_context")
+def build_tls_context(host: str) -> dict:
+    """Whether the broker's expiry is ignored. That chain and host name are
+    checked for every broker is asserted here; openbyd's own checks are
+    tested in ``openbyd-client/src/mqtt/tls.rs``."""
+    # Reading the system's certificates takes long, and they do not matter here.
+    with mock.patch.object(ssl.SSLContext, "load_default_certs", lambda self: None):
+        context = _mqtt._build_tls_context(host)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname, host
+    ignored = bool(context.verify_flags & _mqtt._X509_V_FLAG_NO_CHECK_TIME)
+    assert ignored == any(root["serialNumber"] == DIGICERT_SERIAL for root in context.get_ca_certs()), host
+    return {"ignores_expiry": ignored}
 
 
 @group.oracle("mqtt.build_client_id")
@@ -359,6 +374,13 @@ BROKERS = [
     ":1883", "h:0080", "h:12a", "[::1]:1883", "a:b:c", "a://b://c:5", "h/x:5", " \x1ch:1\x1f ", "h:\u0661",
     "h:\u00b2", "h:1\u2460", "h:\uff11\u0662", "h:00000000000000000000080", "wss://user:pw@h:443/path", "h:-1",
 ]
+TURKISH_BROKER = "nxmqoversea-tr.byd.auto"
+HOSTS = [
+    TURKISH_BROKER, TURKISH_BROKER.upper(), "Nxmqoversea-TR.byd.auto", "nxmqoversea-au.byd.auto", "nxmqoversea-eu.byd.auto",
+    f"{TURKISH_BROKER}.example.com", f"{TURKISH_BROKER}.", f" {TURKISH_BROKER}", f"x.{TURKISH_BROKER}", "", "byd.auto",
+    "127.0.0.1", TURKISH_BROKER.replace("a", "\u0430"),
+]
+DIGICERT_SERIAL = "083BE056904246B1A1756AC95991C74A"
 KEY = "000102030405060708090A0B0C0D0E0F"
 
 
@@ -464,6 +486,8 @@ def recorded():
     yield from runtime_cases()
     for broker in BROKERS:
         yield "mqtt.parse_broker", {"raw_broker": broker}
+    for host in HOSTS:
+        yield "mqtt.build_tls_context", {"host": host}
     yield "mqtt.build_client_id", {"config": SAMPLE_CONFIG}
     for imei_md5 in ["0" * 32, "000", "", " abc ", "\x1c0\x1c", "ß", "0" * 31 + "1"]:
         yield "mqtt.build_client_id", {"config": {**SAMPLE_CONFIG, "device": {"imei_md5": imei_md5}}}
@@ -484,6 +508,8 @@ def fuzz(rng):
         if rng.random() < 0.5:
             broker += ":" + str(rng.randint(0, 99999))
         yield "mqtt.parse_broker", {"raw_broker": broker}
+        host = "".join(rng.choice([c, c, c.upper()]) for c in rng.choice(HOSTS))
+        yield "mqtt.build_tls_context", {"host": host if rng.random() < 0.8 else random_text(rng, 30)}
         yield "mqtt.build_client_id", {"config": random_config_kwargs(rng, valid=True)}
         yield "mqtt.build_mqtt_password", {
             "session": random_session_kwargs(rng),

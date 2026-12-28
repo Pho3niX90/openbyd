@@ -1,4 +1,4 @@
-{"group": "models_ota", "upstream_commit": "21177afa62d887203966f6e8ffdacd5b345c840a", "cases": [
+{"group": "models_ota", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
 {"call":"models.ota.OtaStatus","args":{"value":-1},"ok":{"name":"UNKNOWN","value":-1}},
 {"call":"models.ota.OtaStatus","args":{"value":0},"ok":{"name":"IDLE","value":0}},
 {"call":"models.ota.OtaStatus","args":{"value":1},"ok":{"name":"UPGRADE_AVAILABLE","value":1}},

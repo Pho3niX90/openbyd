@@ -24,7 +24,9 @@
 //!   replies fails the request with [`ErrorKind::ScriptExhausted`]. Either
 //!   may carry `"date"`, the HTTP `Date` header it came with: the server
 //!   clock offset follows it as pyBYD's `SecureTransport` follows the real
-//!   header, read against the scripted wall clock.
+//!   header, read against the scripted wall clock. Either may also carry
+//!   `"took"`, the seconds the request took: both clocks move on by that much
+//!   before the reply arrives, without a step.
 //!
 //! For the client parity tests ([`crate::client`]) it is also a
 //! [`ClientEnv`], with a timeline of MQTT deliveries ([`ScriptedMqtt`]):
@@ -185,6 +187,14 @@ pub fn dates_from_json(entries: &[Value]) -> Vec<Option<String>> {
         .collect()
 }
 
+/// How long each script entry took to arrive (`"took"`, 0 when absent).
+pub fn durations_from_json(entries: &[Value]) -> Vec<f64> {
+    entries
+        .iter()
+        .map(|entry| entry.get("took").and_then(Value::as_f64).unwrap_or(0.0))
+        .collect()
+}
+
 #[derive(Default)]
 struct State {
     slept: f64,
@@ -193,6 +203,8 @@ struct State {
     replies: VecDeque<Reply>,
     /// The `Date` header that comes with each reply.
     dates: VecDeque<Option<String>>,
+    /// The seconds each reply took.
+    durations: VecDeque<f64>,
     server_time_offset_ms: i64,
     steps: Vec<Value>,
     mqtt: VecDeque<ScriptedMqtt>,
@@ -255,6 +267,12 @@ impl ScriptedEnv {
     /// Gives the replies `Date` headers, in order (see [`dates_from_json`]).
     pub fn with_dates(self, dates: Vec<Option<String>>) -> Self {
         self.state().dates = dates.into();
+        self
+    }
+
+    /// Makes the replies take that many seconds, in order (see [`durations_from_json`]).
+    pub fn with_durations(self, durations: Vec<f64>) -> Self {
+        self.state().durations = durations.into();
         self
     }
 
@@ -399,11 +417,16 @@ impl Env for ScriptedEnv {
         endpoint: &str,
         outer: &Map<String, Value>,
     ) -> Result<Value, Error> {
-        let now_ms = self.now_ms();
+        let now_ms = {
+            let mut state = self.state();
+            state
+                .steps
+                .push(json!({ "post": endpoint, "outer": outer }));
+            state.slept += state.durations.pop_front().unwrap_or(0.0);
+            drop(state);
+            self.now_ms()
+        };
         let mut state = self.state();
-        state
-            .steps
-            .push(json!({ "post": endpoint, "outer": outer }));
         if !state.replies.is_empty()
             && let Some(Some(date)) = state.dates.pop_front()
         {
@@ -569,7 +592,8 @@ impl Scenario {
             .collect::<Result<Vec<_>, _>>()?;
         let seed = call.str("seed")?;
         let env = ScriptedEnv::new(call.i64("now_ms")?, seed, replies)
-            .with_dates(dates_from_json(entries));
+            .with_dates(dates_from_json(entries))
+            .with_durations(durations_from_json(entries));
         // The transport's clock offset before the flow (default 0).
         match call.value("server_time_offset_ms") {
             Value::Null => {}

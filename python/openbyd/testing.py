@@ -43,7 +43,8 @@ told to, so a test never waits for real time::
         assert replay.stats()["replay"]["accounts"] == 3
 
 ``replay.ca_pem`` is the broker's certificate, for a client that has to be
-told to trust it (pyBYD's paho: ``tls_set(ca_certs=...)``).
+told to trust it (pyBYD's paho: ``load_verify_locations(...)`` on the
+context given to ``tls_set_context``).
 
 This module exists only in an extension built with the cargo feature
 ``testing`` (``python parity/dev_install.py`` builds one). Released wheels

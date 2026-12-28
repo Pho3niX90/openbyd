@@ -7,9 +7,17 @@ __pycache__/
 *.so
 .pytest_cache/
 *.pdb
+/.venv-*/
 .coverage
 .coverage.*
+coverage.xml
 lcov.info
+
+# Par3 worktree state, including the setup markers.
+.t3/
+
+# Plans and notes do not belong in the repository. Ignored only as a safety net.
+.plans/
 
 # The bindings' build output
 /bindings/node/node_modules/

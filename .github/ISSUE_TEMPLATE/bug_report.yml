@@ -1,0 +1,69 @@
+name: Bug report
+description: openbyd fails, or answers differently from pyBYD.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form when openbyd fails or gives a different answer from pyBYD.
+        Behaviour that pyBYD has too belongs in [pyBYD](https://github.com/jkaberg/pyBYD/issues).
+        Keep the report to one problem.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed every real VIN, account name, token, location and plate from this report.
+          required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Python package
+        - TypeScript or JavaScript package
+        - Java or Kotlin package
+        - .NET package
+        - Rust crates
+        - Command-line tool
+        - Speed-up for pyBYD (pybyd_accel)
+        - Build, packages or release
+        - Docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: openbyd version
+      description: The installed version, or the commit if you built it yourself.
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you called, what came back and what you expected. Include the error text.
+    validations:
+      required: true
+
+  - type: textarea
+    id: pybyd
+    attributes:
+      label: What pyBYD does
+      description: If you can, run the same input through pyBYD and say what it gives, with its version or commit.
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: The smallest input that shows it, with synthetic values.
+      render: text

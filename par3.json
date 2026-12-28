@@ -1,0 +1,20 @@
+{
+  "$schema": "https://par3.paritylabs.co.za/schema/par3.json",
+  "scripts": [
+    {
+      "name": "Setup Worktree",
+      "command": "python scripts/setup_worktree.py",
+      "icon": "configure"
+    },
+    {
+      "name": "Rust tests",
+      "command": "cargo test --workspace --exclude openbyd-py",
+      "icon": "test"
+    },
+    {
+      "name": "Clippy",
+      "command": "cargo clippy --workspace --all-targets -- -D warnings",
+      "icon": "lint"
+    }
+  ]
+}

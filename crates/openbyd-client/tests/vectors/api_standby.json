@@ -1,4 +1,4 @@
-{"group": "api_standby", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
+{"group": "api_standby", "upstream_commit": "2b144609a0908b9817c88bf53f5fa9a4b5ea4f79", "cases": [
 {"call":"api.standby.constants","args":{},"ok":{"LIST_ENDPOINT":"/control/standby-vehicles/list","SAVE_ENDPOINT":"/control/standby-vehicles/save","SET_DEFAULT_ENDPOINT":"/control/standby-vehicles/setDefault","DELETE_ENDPOINT":"/control/standby-vehicles/delete","SEND_ENDPOINT":"/control/standby-vehicles/send","SEND_RESULT_ENDPOINT":"/control/standby-vehicles/send-result"}},
 {"call":"api.standby.is_send_ready","args":{"payload":{}},"ok":false},
 {"call":"api.standby.is_send_ready","args":{"payload":{"res":1}},"ok":false},

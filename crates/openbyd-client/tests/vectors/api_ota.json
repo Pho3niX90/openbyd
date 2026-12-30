@@ -1,4 +1,4 @@
-{"group": "api_ota", "upstream_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d", "cases": [
+{"group": "api_ota", "upstream_commit": "2b144609a0908b9817c88bf53f5fa9a4b5ea4f79", "cases": [
 {"call":"api.ota.normalize_ota_upgrade_time","args":{"value":"2:00"},"ok":"2:00"},
 {"call":"api.ota.normalize_ota_upgrade_time","args":{"value":"02:00"},"ok":"2:00"},
 {"call":"api.ota.normalize_ota_upgrade_time","args":{"value":"00:05"},"ok":"0:05"},

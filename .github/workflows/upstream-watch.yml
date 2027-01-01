@@ -10,10 +10,11 @@ name: Upstream watch
 # named in parity/UPSTREAM_REPO. Such a pin is current as long as it contains
 # pyBYD's main. Once main moves past it, this workflow tries to move the pin
 # back to pyBYD's own repository. That works when main now holds everything
-# openbyd ported. When a ported pull request is still open, the vectors
-# cannot be recorded from main (its parity groups import code main does not
-# have), and the run fails saying so: merge main into the fork's
-# openbyd-combined branch by hand and move the pin to that merge.
+# openbyd ported, which it checks by merging the pin into main: the merge must
+# add nothing. When it adds something, or conflicts, a ported pull request is
+# still open or was merged in another form, and the run fails saying so: merge
+# main into the fork's openbyd-combined branch by hand and move the pin to
+# that merge. What pyBYD merged and later reverted is not carried on.
 #
 # The repository setting "Allow GitHub Actions to create and approve pull
 # requests" (Settings > Actions > General) must be on. Pull requests opened
@@ -104,6 +105,15 @@ jobs:
               exit 0
             fi
           fi
+          # Moving a combined pin back to main must not lose what the fork adds.
+          # Some conflicts leave main's tree as it was, so the exit code counts too.
+          if [ "$pin_repo" != "$UPSTREAM_REPO" ]; then
+            main_tree=$(git -C "$RUNNER_TEMP/pin" rev-parse --verify "$new^{tree}")
+            if ! merged=$(git -C "$RUNNER_TEMP/pin" merge-tree --write-tree "$new" "$old") || [ "$merged" != "$main_tree" ]; then
+              echo "::error::pyBYD's main has moved to $new, but it does not hold everything in the combined pin $old from $pin_repo: a pull request openbyd ported is still open, or was merged in another form. Merge main into the fork's openbyd-combined branch and move the pin to that merge."
+              exit 1
+            fi
+          fi
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@stable
@@ -127,19 +137,13 @@ jobs:
           echo "$NEW" > parity/UPSTREAM_COMMIT
           echo "$UPSTREAM_REPO" > parity/UPSTREAM_REPO
           python -m pip install --upgrade pip
-          pip install . pytest "pybyd @ git+$UPSTREAM_REPO@$NEW"
+          pip install . pytest pytest-asyncio sqlalchemy psutil "pybyd @ git+$UPSTREAM_REPO@$NEW"
 
       - name: Re-record the vectors
         if: steps.head.outputs.changed == 'true'
-        env:
-          PIN_REPO: ${{ steps.head.outputs.pin_repo }}
         run: |
-          if ! python parity/generate.py; then
-            if [ "$PIN_REPO" != "$UPSTREAM_REPO" ]; then
-              echo "::error::pyBYD's main has moved past the combined pin in $PIN_REPO, and the vectors cannot be recorded from main alone: openbyd probably still has parity groups for a pull request main does not hold. Merge main into the fork's openbyd-combined branch and move the pin to that merge."
-            fi
-            exit 1
-          fi
+          python parity/generate.py
+          python parity/gen_bangcle_vectors.py
 
       - name: Collect the report pieces
         if: steps.head.outputs.changed == 'true'

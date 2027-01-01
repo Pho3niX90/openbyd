@@ -14,7 +14,7 @@ name: Upstream watch
 # add nothing. When it adds something, or conflicts, a ported pull request is
 # still open or was merged in another form, and the run fails saying so: merge
 # main into the fork's openbyd-combined branch by hand and move the pin to
-# that merge.
+# that merge. What pyBYD merged and later reverted is not carried on.
 #
 # The repository setting "Allow GitHub Actions to create and approve pull
 # requests" (Settings > Actions > General) must be on. Pull requests opened
@@ -106,9 +106,10 @@ jobs:
             fi
           fi
           # Moving a combined pin back to main must not lose what the fork adds.
+          # Some conflicts leave main's tree as it was, so the exit code counts too.
           if [ "$pin_repo" != "$UPSTREAM_REPO" ]; then
-            merged=$(git -C "$RUNNER_TEMP/pin" merge-tree --write-tree "$new" "$old" | head -n 1)
-            if [ "$merged" != "$(git -C "$RUNNER_TEMP/pin" rev-parse "$new^{tree}")" ]; then
+            main_tree=$(git -C "$RUNNER_TEMP/pin" rev-parse --verify "$new^{tree}")
+            if ! merged=$(git -C "$RUNNER_TEMP/pin" merge-tree --write-tree "$new" "$old") || [ "$merged" != "$main_tree" ]; then
               echo "::error::pyBYD's main has moved to $new, but it does not hold everything in the combined pin $old from $pin_repo: a pull request openbyd ported is still open, or was merged in another form. Merge main into the fork's openbyd-combined branch and move the pin to that merge."
               exit 1
             fi

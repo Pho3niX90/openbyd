@@ -209,6 +209,7 @@ def _hybrid_overrides() -> Iterator[dict[str, Any]]:
 
 SENTINEL_FIELDS = {
     "tempInCar": [-129, -129.0, "-129", -128.9, -1, -130],
+    "mainSettingTempNew": [-129, -129.0, "-129", -128.9, -1, -130, 0, 22.0],
     "ectValue": [-129, -1, 0, 5, "-129"],
     "rate": [-999, -999.0, -1000, -998.5, -50, 0, "-999", 10],
     "fullHour": [-1, 0, 2], "fullMinute": [-1, 0, 59], "remainingHours": [-1, 0, 3], "remainingMinutes": [-1, 0, 30],

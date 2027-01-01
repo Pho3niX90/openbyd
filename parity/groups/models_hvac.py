@@ -72,6 +72,7 @@ def recorded():
         yield CALL, {"raw": {"acSwitch": value, "status": value}, "context": None}
     for value in [-129, -129.0, "-129", -128.5, -130, 0, "--", "NAN"]:
         yield CALL, {"raw": {"tempInCar": value, "tempOutCar": value}, "context": None}
+        yield CALL, {"raw": {"mainSettingTempNew": value, "copilotSettingTempNew": value}, "context": None}
     # Upstream #94: vehicleStatusPush's airStatusDto spells cycleChoice "cycleModel".
     # (airRunState is an AirRunState since upstream #100.)
     for value in [0, 1, 2, 3, -1, "2", "--", None, 1.5]:
@@ -90,6 +91,8 @@ def fuzz(rng: random.Random):
         "steering_wheel_heat_state": STEERING,
         "temp_in_car": [-129, -129.0, "-129"] + SENTINELS,
         "temp_out_car": [-129, "-129.0"] + SENTINELS,
+        "main_setting_temp_new": [-129, -129.0, "-129"] + SENTINELS,
+        "copilot_setting_temp_new": [-129, "-129.0"] + SENTINELS,
         "vde_temp_range_min": [r[0] for r in RANGES],
         "vde_temp_range_max": [r[1] for r in RANGES],
     }

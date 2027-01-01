@@ -956,7 +956,7 @@ pub struct VehicleRealtimeData {
     pub temp_in_car: Option<f64>,
     /// Driver-side set temperature on BYD scale (1-17).
     pub main_setting_temp: Option<i64>,
-    /// Driver-side set temperature (deg C, precise).
+    /// Driver-side set temperature (deg C, precise). Sentinel `-129` -> `None`.
     #[serde(serialize_with = "base::ser_opt_float")]
     pub main_setting_temp_new: Option<f64>,
     /// Whether the A/C is running.
@@ -1739,6 +1739,7 @@ impl BydModel for VehicleRealtimeData {
         // _SENTINEL_RULES
         let m = &mut model;
         base::clear_if(&mut m.temp_in_car, base::is_temp_sentinel);
+        base::clear_if(&mut m.main_setting_temp_new, base::is_temp_sentinel);
         for field in [
             &mut m.full_hour,
             &mut m.full_minute,

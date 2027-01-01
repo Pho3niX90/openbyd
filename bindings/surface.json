@@ -1,6 +1,6 @@
 {
  "version": "0.1.5",
- "pybyd_commit": "9ad46cbde95deee5984fdb9a8b331fe04f670c9d",
+ "pybyd_commit": "10ddcc1cca0ea35aea310dbcd0350cf9cc0c73f2",
  "structs": [
   {
    "name": "ClimateBooking",

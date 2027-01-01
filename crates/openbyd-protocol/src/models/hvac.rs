@@ -132,13 +132,13 @@ pub struct HvacStatus {
     /// Driver-side set temperature on BYD scale (1-17).
     #[serde(serialize_with = "base::ser_opt_float")]
     pub main_setting_temp: Option<f64>,
-    /// Driver-side set temperature (deg C, precise).
+    /// Driver-side set temperature (deg C, precise). Sentinel `-129` -> `None`.
     #[serde(serialize_with = "base::ser_opt_float")]
     pub main_setting_temp_new: Option<f64>,
     /// Passenger-side set temperature on BYD scale (1-17).
     #[serde(serialize_with = "base::ser_opt_float")]
     pub copilot_setting_temp: Option<f64>,
-    /// Passenger-side set temperature (deg C, precise).
+    /// Passenger-side set temperature (deg C, precise). Sentinel `-129` -> `None`.
     #[serde(serialize_with = "base::ser_opt_float")]
     pub copilot_setting_temp_new: Option<f64>,
     /// Interior temperature (deg C). Sentinel `-129` -> `None`.
@@ -317,6 +317,8 @@ impl BydModel for HvacStatus {
         };
         fields.finish()?;
         // _SENTINEL_RULES
+        base::clear_if(&mut model.main_setting_temp_new, base::is_temp_sentinel);
+        base::clear_if(&mut model.copilot_setting_temp_new, base::is_temp_sentinel);
         base::clear_if(&mut model.temp_in_car, base::is_temp_sentinel);
         base::clear_if(&mut model.temp_out_car, base::is_temp_sentinel);
         Ok(model)
